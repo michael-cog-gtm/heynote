@@ -15,7 +15,7 @@ import CONFIG from "../config"
 import { isDev, isLinux, isMac, isWindows } from '../detect-platform';
 import { initializeAutoUpdate, checkForUpdates, updateAutoInstallUpdates } from './auto-update';
 import { fixElectronCors } from './cors';
-import { ensureWindowBoundsVisible } from './window-bounds';
+import { ensureWindowBoundsVisible, restoreWindowBounds } from "./window-bounds"
 import { 
     FileLibrary, 
     setupFileLibraryEventHandlers, 
@@ -161,9 +161,9 @@ function wasOpenedAtLogin() {
 
 async function createWindow() {
     // read any stored window settings from config, or use defaults
-    let windowBounds = {
-        width: Math.max(MIN_WINDOW_WIDTH, CONFIG.get("windowConfig.width", 940) as number),
-        height: Math.max(MIN_WINDOW_HEIGHT, CONFIG.get("windowConfig.height", 720) as number),
+    const savedBounds = {
+        width: CONFIG.get("windowConfig.width", 940) as number,
+        height: CONFIG.get("windowConfig.height", 720) as number,
         x: CONFIG.get("windowConfig.x"),
         y: CONFIG.get("windowConfig.y"),
     }
@@ -175,7 +175,12 @@ async function createWindow() {
     let currentWindowIsMaximized = windowWasMaximized
     let currentWindowIsFullScreen = windowWasFullScreen
 
-    windowBounds = getVisibleWindowBounds(windowBounds)
+    const windowBounds = restoreWindowBounds(
+        savedBounds,
+        { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT },
+        screen.getAllDisplays(),
+        screen.getPrimaryDisplay(),
+    )
 
     const pngSystems: NodeJS.Platform[] = ["linux", "freebsd", "openbsd", "netbsd"]
     const icon = join(

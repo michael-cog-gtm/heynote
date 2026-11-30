@@ -1,4 +1,4 @@
-import { test as base, expect, _electron as electron } from '@playwright/test'
+import { test as base, expect, _electron as electron } from "@playwright/test"
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
@@ -88,7 +88,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         userDataDir = path.join(tmpRoot, 'user-data')
         await fs.mkdir(userDataDir)
         if (initialWindowConfig) {
-            await fs.writeFile(path.join(userDataDir, 'config.json'), JSON.stringify({
+            await fs.writeFile(path.join(userDataDir, "config.json"), JSON.stringify({
                 windowConfig: initialWindowConfig,
             }))
         }
@@ -220,10 +220,10 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         }).toBe(true)
     })
 
-    test.describe('minimum window size', () => {
+    test.describe("minimum window size", () => {
         test.use({ initialWindowConfig: { width: 100, height: 100 } })
 
-        test('keeps Settings usable after restoring and resizing the window', async () => {
+        test("keeps Settings usable after restoring and resizing the window", async () => {
             const minimumSize = [680, 480]
             const getWindowSize = () => electronApp.evaluate(({ BrowserWindow }) =>
                 BrowserWindow.getAllWindows()[0].getSize()
