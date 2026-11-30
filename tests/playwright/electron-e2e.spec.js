@@ -1,4 +1,4 @@
-import { test, expect, _electron as electron } from '@playwright/test'
+import { test as base, expect, _electron as electron } from '@playwright/test'
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
@@ -8,6 +8,9 @@ import { FileLibrary } from '../../electron/main/file-library'
 import { HeynotePage } from "./test-utils.js"
 import { parseImagesFromString } from "../../src/editor/image/image-parsing.js"
 
+const test = base.extend({
+    initialWindowConfig: [undefined, { option: true }],
+})
 
 async function ensureElectronBuild() {
     const mainPath = path.join(process.cwd(), 'dist-electron', 'main', 'index.js')
@@ -77,12 +80,17 @@ test.describe('electron app', { tag: "@e2e" }, () => {
     let userDataDir
     let page
 
-    test.beforeEach(async ({ }) => {
+    test.beforeEach(async ({ initialWindowConfig }) => {
         test.setTimeout(60000)
         await ensureElectronBuild()
         tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'heynote-e2e-'))
         userDataDir = path.join(tmpRoot, 'user-data')
         await fs.mkdir(userDataDir)
+        if (initialWindowConfig) {
+            await fs.writeFile(path.join(userDataDir, 'config.json'), JSON.stringify({
+                windowConfig: initialWindowConfig,
+            }))
+        }
 
         electronApp = await electron.launch({
             args: ['--no-sandbox', 'tests/playwright/electron-runner.cjs'],
@@ -209,5 +217,41 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             })
             return types.some((type) => type.startsWith("image/"))
         }).toBe(true)
+    })
+
+    test.describe('minimum window size', () => {
+        test.use({ initialWindowConfig: { width: 100, height: 100 } })
+
+        test('keeps Settings usable after restoring and resizing the window', async () => {
+            const minimumSize = [680, 480]
+            const getWindowSize = () => electronApp.evaluate(({ BrowserWindow }) =>
+                BrowserWindow.getAllWindows()[0].getSize()
+            )
+            const setWindowSize = (size) => electronApp.evaluate(({ BrowserWindow }, size) => {
+                BrowserWindow.getAllWindows()[0].setSize(...size)
+            }, size)
+
+            await expect.poll(getWindowSize).toEqual(minimumSize)
+            expect(await electronApp.evaluate(({ BrowserWindow }) =>
+                BrowserWindow.getAllWindows()[0].getMinimumSize()
+            )).toEqual(minimumSize)
+            await setWindowSize([940, 720])
+            await expect.poll(getWindowSize).toEqual([940, 720])
+            await setWindowSize([100, 100])
+            await expect.poll(getWindowSize).toEqual(minimumSize)
+
+            await page.locator(".status-block.settings").click()
+            const dialog = page.locator(".overlay .settings > .dialog")
+            const content = dialog.locator(".settings-content")
+            await expect(dialog.getByRole("heading", { name: "Settings", exact: true })).toBeInViewport({ ratio: 1 })
+            for (const tab of ["General", "Editing", "Appearance", "Key Bindings", "Updates"]) {
+                await dialog.getByText(tab, { exact: true }).click()
+                await expect.poll(() => content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+            }
+            const closeButton = dialog.getByRole("button", { name: "Close" })
+            await expect(closeButton).toBeInViewport({ ratio: 1 })
+            await closeButton.click()
+            await expect(dialog).toBeHidden()
+        })
     })
 })
