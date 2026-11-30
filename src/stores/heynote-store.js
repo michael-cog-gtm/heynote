@@ -373,7 +373,9 @@ export const useHeynoteStore = defineStore("heynote", {
             let archivedNote
             if (scratchEditor) {
                 await scratchEditor.contentLoadedPromise
-                await scratchEditor.save()
+                if (await scratchEditor.save() === false) {
+                    return false
+                }
                 archivedNote = NoteFormat.load(scratchEditor.getContent())
             } else {
                 archivedNote = NoteFormat.load(await window.heynote.buffer.load(SCRATCH_FILE_NAME))
@@ -386,7 +388,9 @@ export const useHeynoteStore = defineStore("heynote", {
                 window.heynote.isDev,
             )
 
-            await window.heynote.buffer.save(SCRATCH_FILE_NAME, initialScratchContent)
+            if (await window.heynote.buffer.save(SCRATCH_FILE_NAME, initialScratchContent) === false) {
+                return false
+            }
 
             if (scratchEditor) {
                 editorCacheStore.freeEditor(SCRATCH_FILE_NAME, false)
@@ -426,7 +430,9 @@ export const useHeynoteStore = defineStore("heynote", {
             }
             //console.log("currentEditor", this.currentEditor)
             toRaw(this.currentEditor).setName(name)
-            await (toRaw(this.currentEditor)).save()
+            if (await toRaw(this.currentEditor).save() === false) {
+                return
+            }
             if (newPath && path !== newPath) {
                 await this.moveBuffer(path, newPath)
                 return
@@ -446,8 +452,8 @@ export const useHeynoteStore = defineStore("heynote", {
             const sourceEditor = toRaw(editorCacheStore.cache[path])
 
             // Flush unsaved in-memory state before the underlying file move.
-            if (sourceEditor) {
-                await sourceEditor.save()
+            if (sourceEditor && await sourceEditor.save() === false) {
+                return
             }
 
             const wasCurrentBuffer = this.currentBufferPath === path

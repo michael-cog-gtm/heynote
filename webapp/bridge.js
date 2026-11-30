@@ -15,11 +15,14 @@ import { generateClientId, TEST_CLIENT_ID } from "@/src/common/client-id";
 import { CURRENCY_RATES_URL, getCurrencyFetchOptions } from "@/src/common/currency-request";
 import { normalizeLibrarySearchMatch } from "@/src/common/library-search-match";
 import { isLibrarySearchQueryLongEnough } from "@/src/common/library-search-query.js";
+import { useErrorStore } from "@/src/stores/error-store";
 import { NoteFormat } from "../src/common/note-format";
 
 const NOTE_KEY_PREFIX = "heynote-library__"
 const DIRECTORY_LIST_KEY = "heynote-library-directories"
 const CLIENT_ID_KEY = "clientId"
+const loadedBuffers = new Map()
+const reportedConflicts = new Set()
 
 const mediaMatch = window.matchMedia('(prefers-color-scheme: dark)')
 let themeCallback = null
@@ -142,6 +145,22 @@ function noteKey(path) {
     return NOTE_KEY_PREFIX + path
 }
 
+function saveBuffer(path, content) {
+    const key = noteKey(path)
+    const storedContent = localStorage.getItem(key)
+    if (storedContent !== (loadedBuffers.get(path) ?? null)) {
+        if (!reportedConflicts.has(path)) {
+            useErrorStore().addError(`Couldn't save "${path}" because it changed in another tab. Copy any unsaved edits before reloading this tab.`)
+            reportedConflicts.add(path)
+        }
+        return false
+    }
+    localStorage.setItem(key, content)
+    loadedBuffers.set(path, content)
+    reportedConflicts.delete(path)
+    return true
+}
+
 function getStoredDirectories() {
     try {
         return JSON.parse(localStorage.getItem(DIRECTORY_LIST_KEY) || "[]")
@@ -234,13 +253,12 @@ const Heynote = {
         async load(path) {
             //console.log("loading", path)
             const content = localStorage.getItem(noteKey(path))
+            loadedBuffers.set(path, content)
+            reportedConflicts.delete(path)
             return content === null ? '{"formatVersion":"1.0.0","name":"Scratch"}\n∞∞∞text-a;created=' + (new Date()).toISOString() + '\n' : content
         },
 
-        async save(path, content) {
-            //console.log("saving", path, content)
-            localStorage.setItem(noteKey(path), content)
-        },
+        save: saveBuffer,
 
         async create(path, content) {
             localStorage.setItem(noteKey(path), content)
@@ -284,10 +302,14 @@ const Heynote = {
             localStorage.removeItem(noteKey(path))
         },
 
-        async saveAndQuit(contents) {
+        saveAndQuit(contents) {
+            let saved = true
             for (const [path, content] of contents) {
-                localStorage.setItem(noteKey(path), content)
+                if (!saveBuffer(path, content)) {
+                    saved = false
+                }
             }
+            return saved
         },
 
         async exists(path) {
@@ -318,7 +340,8 @@ const Heynote = {
         },
 
         async close(path) {
-            
+            loadedBuffers.delete(path)
+            reportedConflicts.delete(path)
         },
 
         _onChangeCallbacks: {},
@@ -484,6 +507,6 @@ function searchLocalLibrary(options) {
     ipcRenderer.send(LIBRARY_SEARCH_DONE, { searchId: options.searchId })
 }
 
-window.addEventListener("beforeunload", () => ipcRenderer.send(WINDOW_CLOSE_EVENT))
+window.addEventListener("beforeunload", (event) => ipcRenderer.send(WINDOW_CLOSE_EVENT, event))
 
 export { Heynote, ipcRenderer}

@@ -233,7 +233,9 @@
                     } else if (this.createBufferParams.mode === "new") {
                         await this.createNewBuffer(path, this.name)
                     } else if (this.createBufferParams.mode === "archiveScratch") {
-                        await this.archiveScratchBuffer(path, this.name)
+                        if (await this.archiveScratchBuffer(path, this.name) === false) {
+                            return
+                        }
                     } else {
                         throw new Error("Unknown createBuffer Mode: " + this.createBufferParams.mode)
                     }

@@ -257,7 +257,17 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         getAllBufferContent() {
-            return Object.entries(this.cache).map(([path, editor]) => [path, editor.getContent()])
+            const contents = []
+            for (const [path, editor] of Object.entries(toRaw(this.cache))) {
+                if (window.heynote.platform.isWebApp && !editor.contentLoaded) {
+                    continue
+                }
+                const content = editor.getContent()
+                if (!window.heynote.platform.isWebApp || content !== editor.diskContent) {
+                    contents.push([path, content])
+                }
+            }
+            return contents
         },
     },
 })

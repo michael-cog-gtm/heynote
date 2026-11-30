@@ -145,9 +145,11 @@ export class HeynoteEditor {
         })
 
         // make sure saveFunction is called when page is unloaded
-        window.addEventListener("beforeunload", () => {
-            this.save()
-        })
+        if (!window.heynote.platform.isWebApp) {
+            window.addEventListener("beforeunload", () => {
+                this.save()
+            })
+        }
 
         this.view = new EditorView({
             state: state,
@@ -180,8 +182,12 @@ export class HeynoteEditor {
             return
         }
         //console.log("saving:", this.path)
+        const result = window.heynote.buffer.save(this.path, content)
+        if (result === false) {
+            return false
+        }
         this.diskContent = content
-        await window.heynote.buffer.save(this.path, content)
+        await result
     }
 
     getContent() {
@@ -472,6 +478,7 @@ export class HeynoteEditor {
         if (save) {
             this.save()
         }
+        this.contentLoaded = false
         this.view.destroy()
         window.heynote.buffer.close(this.path)
     }
