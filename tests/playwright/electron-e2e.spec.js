@@ -244,12 +244,14 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             await page.locator(".status-block.settings").click()
             const dialog = page.locator(".overlay .settings > .dialog")
             const content = dialog.locator(".settings-content")
+            const closeButton = dialog.getByRole("button", { name: "Close" })
             await expect(dialog.getByRole("heading", { name: "Settings", exact: true })).toBeInViewport({ ratio: 1 })
             for (const tab of ["General", "Editing", "Appearance", "Key Bindings", "Updates"]) {
                 await dialog.getByText(tab, { exact: true }).click()
                 await expect.poll(() => content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+                await expect(closeButton).toBeInViewport({ ratio: 1 })
+                await expect.poll(() => dialog.evaluate(el => el.scrollHeight === el.clientHeight && el.scrollTop === 0)).toBe(true)
             }
-            const closeButton = dialog.getByRole("button", { name: "Close" })
             await expect(closeButton).toBeInViewport({ ratio: 1 })
             await closeButton.click()
             await expect(dialog).toBeHidden()
