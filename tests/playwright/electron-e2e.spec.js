@@ -12,7 +12,6 @@ import { NoteFormat } from "../../src/common/note-format.js"
 
 const macOnlyTest = process.platform === "darwin" ? test : test.skip
 const windowsAndLinuxTest = ["win32", "linux"].includes(process.platform) ? test : test.skip
-const unixOnlyTest = ["darwin", "linux"].includes(process.platform) ? test : test.skip
 
 
 async function ensureElectronBuild() {
@@ -299,9 +298,17 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(await fs.readFile(cursorPath, "utf8")).toBe(content)
 
         const syncedPath = await cacheNote("folder/synced.txt", content)
-        await page.clock.install()
+        const now = Date.now()
+        await page.clock.install({ time: now })
+        await page.clock.pauseAt(now + 60_000)
         await page.evaluate(() => {
             const editor = window._heynote_editor
+            const save = editor.save.bind(editor)
+            window.__closeAutosaves = 0
+            editor.save = () => {
+                window.__closeAutosaves++
+                return save()
+            }
             editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " local edit" } })
         })
         const syncedContent = "\n∞∞∞text\nEdited elsewhere"
@@ -312,6 +319,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             BrowserWindow.getAllWindows()[0]?.isVisible()
         ))).toBe(false)
         await page.clock.runFor(AUTO_SAVE_INTERVAL + 1)
+        expect(await page.evaluate(() => window.__closeAutosaves)).toBe(0)
         await page.evaluate(() => window.heynote.buffer.exists("folder/synced.txt"))
 
         const folded = NoteFormat.load(await fs.readFile(foldedPath, "utf8"))
@@ -354,25 +362,89 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(await fs.readFile(invalidPath, "utf8")).toBe(invalidContent)
     })
 
-    unixOnlyTest("a close-time write error does not stop quit or other saves", async () => {
-        const originalContent = "\n∞∞∞text\nOriginal text"
-        const blockedPath = await cacheNote("folder/blocked.txt", originalContent)
-        await page.evaluate(async () => {
-            const editor = window._heynote_editor
-            await editor.setContent(editor.getContent() + " unsaveable edit")
-        })
-        await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
-        const scratchPath = await setUnsavedScratchContent("Saved despite a filesystem error")
-        const blockedDir = path.dirname(blockedPath)
-        await fs.chmod(blockedDir, 0o555)
+    for (const trigger of ["Quit", "window close"]) {
+        test(`a write error during ${trigger} lets the user keep editing or proceed`, async () => {
+            const hideOnClose = trigger === "window close" && process.platform === "darwin"
+            const originalContent = "\n∞∞∞text\nOriginal text"
+            const blockedPath = await cacheNote("folder/blocked.txt", originalContent)
+            const blockedTempFile = blockedPath + ".__new__"
+            const startClose = () => electronApp.evaluate(({ app, BrowserWindow }, trigger) => {
+                if (trigger === "Quit") {
+                    app.quit()
+                } else {
+                    BrowserWindow.getAllWindows()[0].close()
+                }
+            }, trigger)
+            await electronApp.evaluate(({ dialog }) => {
+                process.closeWarnings = []
+                dialog.showMessageBox = async (window, options) => {
+                    process.closeWarnings.push(options)
+                    return { response: process.closeWarnings.length === 1 ? 0 : 1 }
+                }
+            })
+            const closeWarnings = () => electronApp.evaluate(() => process.closeWarnings)
+            const windowVisible = () => electronApp.evaluate(({ BrowserWindow }) => (
+                BrowserWindow.getAllWindows()[0]?.isVisible()
+            ))
+            const editBlockedNote = (suffix) => page.evaluate((suffix) => {
+                const editor = window._heynote_editor
+                return editor.setContent(editor.getContent() + suffix)
+            }, suffix)
 
-        try {
-            await electronApp.close()
-            electronApp = null
-        } finally {
-            await fs.chmod(blockedDir, 0o755)
-        }
-        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved despite a filesystem error")
-        expect(await fs.readFile(blockedPath, "utf8")).toBe(originalContent)
-    })
+            await editBlockedNote(" retryable edit")
+            const watchedPath = await cacheNote("watched.txt", originalContent)
+            await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
+            const scratchPath = await setUnsavedScratchContent("Saved despite a filesystem error")
+            await fs.mkdir(blockedTempFile)
+
+            await startClose()
+            await expect.poll(closeWarnings).toEqual([expect.objectContaining({
+                detail: expect.stringContaining("folder/blocked.txt"),
+                buttons: ["Keep Heynote Open", hideOnClose ? "Close Anyway" : "Quit Without Saving"],
+                defaultId: 0,
+                cancelId: 0,
+            })])
+            await expect.poll(windowVisible).toBe(true)
+            await expect.poll(() => page.evaluate(() => window._heynote_editor.saveOnUnload)).toBe(true)
+            expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved despite a filesystem error")
+            expect(await fs.readFile(blockedPath, "utf8")).toBe(originalContent)
+            await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("watched.txt"))
+            await expect.poll(() => heynotePage.getContent()).toContain("Original text")
+            await fs.appendFile(watchedPath, " Watcher is still running")
+            await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit("focus"))
+            await expect.poll(() => heynotePage.getContent()).toContain("Watcher is still running")
+            await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("folder/blocked.txt"))
+            await expect.poll(() => heynotePage.getContent()).toContain("retryable edit")
+            await fs.rmdir(blockedTempFile)
+            const now = Date.now()
+            await page.clock.install({ time: now })
+            await page.clock.pauseAt(now + 60_000)
+            await page.evaluate(() => {
+                const editor = window._heynote_editor
+                editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " autosave restored" } })
+            })
+            await page.clock.runFor(AUTO_SAVE_INTERVAL + 1)
+            await expect.poll(() => fs.readFile(blockedPath, "utf8")).toContain("retryable edit autosave restored")
+
+            const savedContent = await fs.readFile(blockedPath, "utf8")
+            await page.evaluate(() => {
+                const editor = window._heynote_editor
+                editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " save blocked again" } })
+            })
+            await fs.mkdir(blockedTempFile)
+            if (hideOnClose) {
+                await startClose()
+                await expect.poll(windowVisible).toBe(false)
+                expect(await closeWarnings()).toHaveLength(2)
+                await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
+                await expect.poll(windowVisible).toBe(true)
+                await expect.poll(() => heynotePage.getContent()).toContain("save blocked again")
+                await fs.rmdir(blockedTempFile)
+            } else {
+                await Promise.all([electronApp.waitForEvent("close"), startClose()])
+                electronApp = null
+            }
+            expect(await fs.readFile(blockedPath, "utf8")).toBe(savedContent)
+        })
+    }
 })

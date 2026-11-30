@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, shell, ipcMain, Menu, nativeTheme, globalShortcut, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, Tray, shell, ipcMain, Menu, nativeTheme, globalShortcut, nativeImage, screen, dialog } from 'electron'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import fs from "fs"
@@ -81,6 +81,7 @@ if (isBetaVersion) {
 }
 
 let forceQuit = false
+let windowClosePending = false
 export function setForceQuit() {
     forceQuit = true
 }
@@ -253,7 +254,10 @@ async function createWindow() {
 
         if (!!fileLibrary && !fileLibrary.contentSaved) {
             event.preventDefault()
-            win?.webContents.send(WINDOW_CLOSE_EVENT, shouldKeepWindowOnClose())
+            if (!windowClosePending) {
+                windowClosePending = true
+                win?.webContents.send(WINDOW_CLOSE_EVENT, shouldKeepWindowOnClose())
+            }
         } else if (shouldKeepWindowOnClose()) {
             event.preventDefault()
             win.hide()
@@ -537,26 +541,57 @@ app.on('activate', () => {
 
 ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
     const library = fileLibrary
-    if (!library) {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!library || !window) {
+        windowClosePending = false
         return
     }
-    const savedPaths = []
-    for (const [path, content, diskContent] of contents) {
-        try {
-            if (await library.saveForWindowClose(path, content, diskContent)) {
-                savedPaths.push(path)
+    try {
+        const savedPaths = []
+        const failedPaths = []
+        for (const [path, content, diskContent] of contents) {
+            try {
+                if (await library.saveForWindowClose(path, content, diskContent)) {
+                    savedPaths.push(path)
+                }
+            } catch (error) {
+                console.error("Could not save a note while closing the window:", error)
+                failedPaths.push(path)
             }
-        } catch (error) {
-            console.error("Could not save a note while closing the window:", error)
         }
-    }
-    if (shouldKeepWindowOnClose()) {
-        win?.hide()
-        return savedPaths
-    } else {
+        const keepWindow = shouldKeepWindowOnClose()
+        if (failedPaths.length) {
+            if (!window.isVisible()) {
+                showWindow()
+            }
+            const consequence = keepWindow
+                ? "close the window and keep the unsaved edits in memory"
+                : "quit and discard the unsaved edits"
+            const { response } = await dialog.showMessageBox(window, {
+                type: "warning",
+                title: "Heynote",
+                message: "Heynote couldn't save some notes.",
+                detail: `The following notes could not be saved:\n\n${failedPaths.join("\n")}\n\nKeep Heynote open to retry, or ${consequence}.`,
+                buttons: ["Keep Heynote Open", keepWindow ? "Close Anyway" : "Quit Without Saving"],
+                defaultId: 0,
+                cancelId: 0,
+            })
+            if (response !== 1) {
+                forceQuit = false
+                showWindow()
+                return savedPaths
+            }
+        }
+        if (keepWindow) {
+            forceQuit = false
+            window.hide()
+            return savedPaths
+        }
         library.stopWatcher()
         library.contentSaved = true
         app.quit()
+    } finally {
+        windowClosePending = false
     }
 })
 

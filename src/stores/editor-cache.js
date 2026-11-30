@@ -260,7 +260,7 @@ export const useEditorCacheStore = defineStore("editorCache", {
             const contents = []
             for (const [path, editor] of Object.entries(toRaw(this.cache))) {
                 editor.cancelPendingSave()
-                if (!keepWindow && !window.heynote.platform.isWebApp) {
+                if (!window.heynote.platform.isWebApp) {
                     editor.saveOnUnload = false
                 }
                 if (!editor.contentLoaded || editor.view.state.readOnly) {
@@ -273,7 +273,10 @@ export const useEditorCacheStore = defineStore("editorCache", {
             }
 
             const savedPaths = await window.heynote.buffer.saveForWindowClose(contents)
-            if (keepWindow && savedPaths) {
+            if (savedPaths) {
+                this.eachEditor((editor) => {
+                    editor.saveOnUnload = true
+                })
                 const saved = new Set(savedPaths)
                 for (const [path, content, diskContent] of contents) {
                     const editor = toRaw(this.cache[path])

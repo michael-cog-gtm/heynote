@@ -184,8 +184,16 @@ export class HeynoteEditor {
             return
         }
         //console.log("saving:", this.path)
+        const diskContent = this.diskContent
         this.diskContent = content
-        await window.heynote.buffer.save(this.path, content)
+        try {
+            await window.heynote.buffer.save(this.path, content)
+        } catch (error) {
+            if (this.diskContent === content) {
+                this.diskContent = diskContent
+            }
+            throw error
+        }
     }
 
     getContent() {
