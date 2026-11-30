@@ -306,8 +306,23 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(bounds.overlayBottom).toBeLessThanOrEqual(bounds.paneBottom)
         await page.keyboard.press("PageDown")
         await expect(suggestionList).toBeVisible()
+        const scrollState = await page.evaluate(() => {
+            const pane = document.querySelector(".settings .settings-content")
+            const listContainer = document.querySelector(".overlay .settings .dialog .p-autocomplete-list-container")
+            const options = document.querySelectorAll(".overlay .settings .dialog .p-autocomplete-option")
+            const last = options[options.length - 1]
+            const listRect = listContainer?.getBoundingClientRect()
+            const lastRect = last?.getBoundingClientRect()
+            return {
+                paneScrollTop: pane?.scrollTop ?? -1,
+                listScrollTop: listContainer?.scrollTop ?? 0,
+                lastInView: !!listRect && !!lastRect && lastRect.top >= listRect.top - 1 && lastRect.bottom <= listRect.bottom + 1,
+            }
+        })
+        expect(scrollState.paneScrollTop).toBe(0)
+        expect(scrollState.listScrollTop).toBeGreaterThan(0)
+        expect(scrollState.lastInView).toBe(true)
         const lastOption = page.locator(".overlay .settings .dialog .p-autocomplete-option").last()
-        await expect(lastOption).toBeVisible()
         await lastOption.click()
         await expect(page.locator(".add-key-binding-dialog .command-field input")).toHaveValue("selectDocEnd")
         await page.keyboard.press("Escape")
