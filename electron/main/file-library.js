@@ -1,6 +1,6 @@
 import fs from "fs"
 import os from "node:os"
-import { join, basename } from "path"
+import { dirname, join, normalize, sep } from "path"
 
 import * as jetpack from "fs-jetpack";
 import { app, ipcMain, dialog } from "electron"
@@ -9,7 +9,7 @@ import * as mimetypes from "mime-types"
 import CONFIG from "../config"
 import { SCRATCH_FILE_NAME, IMAGE_MIME_TYPES } from "../../src/common/constants"
 import { NoteFormat } from "../../src/common/note-format"
-import { isDev } from '../detect-platform';
+import { isDev, isLinux } from '../detect-platform';
 import { initialContent, initialDevContent } from '../initial-content'
 import { getImgReferences } from "./ripgrep.js"
 
@@ -55,6 +55,7 @@ export class FileLibrary {
         this.jetpack = jetpack.cwd(this.basePath)
         this.files = {};
         this.watcher = null;
+        this.directoryWatchers = new Map()
         this.contentSaved = false
         this.onChangeCallback = null
         this._onWindowFocus = null
@@ -75,12 +76,15 @@ export class FileLibrary {
     }
 
     async load(path) {
-        if (this.files[path]) {
-            return this.files[path].load()
+        if (!this.files[path]) {
+            const fullPath = fs.realpathSync(join(this.basePath, path))
+            this.files[path] = new NoteBuffer({fullPath, library:this})
         }
-        const fullPath = fs.realpathSync(join(this.basePath, path))
-        this.files[path] = new NoteBuffer({fullPath, library:this})
-        return await this.files[path].load()
+        const buffer = this.files[path]
+        if (isLinux && this._onWindowFocus) {
+            this.syncDirectoryWatchers()
+        }
+        return await buffer.load()
     }
 
     async save(path, content) {
@@ -184,7 +188,12 @@ export class FileLibrary {
     }
 
     setupWatcher() {
-        if (!this.watcher) {
+        if (this._onWindowFocus) {
+            return
+        }
+        if (isLinux) {
+            this.syncDirectoryWatchers()
+        } else {
             this.watcher = fs.watch(
                 this.basePath, 
                 {
@@ -194,42 +203,118 @@ export class FileLibrary {
                 },
                 async (eventType, changedPath) => {
                     //console.log("File changed", eventType, changedPath)
+                    if (!changedPath) {
+                        return
+                    }
+                    const normalizedChangedPath = normalize(changedPath)
                     for (const [path, buffer] of Object.entries(this.files)) {
-                        if (changedPath === basename(path)) {
-                            const content = await buffer.loadIfChanged()
-                            if (content !== null) {
-                                this.win.webContents.send("buffer:change", path, content)
-                            }
+                        if (normalizedChangedPath === normalize(path)) {
+                            await this.notifyIfChanged(path, buffer)
                         }
                     }
                 }
             )
-            
-            // fs.watch() is unreliable in some cases, e.g. OneDrive on Windows. Therefor we'll load the open buffer files 
-            // and check for changes when the window gets focus.
-            this._onWindowFocus = async (event) => {
+        }
+
+        // fs.watch() is unreliable in some cases, e.g. OneDrive on Windows. Therefor we'll load the open buffer files
+        // and check for changes when the window gets focus.
+        this._onWindowFocus = async () => {
+            for (const [path, buffer] of Object.entries(this.files)) {
+                await this.notifyIfChanged(path, buffer)
+            }
+        }
+        this.win.on("focus", this._onWindowFocus)
+    }
+
+    syncDirectoryWatchers(changedDirectory) {
+        const needed = new Set()
+        for (const buffer of Object.values(this.files)) {
+            let directory = dirname(buffer.fullPath)
+            while (!needed.has(directory)) {
+                needed.add(directory)
+                const parent = dirname(directory)
+                if (directory === this.basePath || parent === directory) {
+                    break
+                }
+                directory = parent
+            }
+        }
+        for (const [directory, watcher] of this.directoryWatchers) {
+            if (!needed.has(directory) || directory === changedDirectory ||
+                (changedDirectory && directory.startsWith(changedDirectory + sep))) {
+                watcher?.close()
+                this.directoryWatchers.delete(directory)
+            }
+        }
+        for (const directory of [...needed].sort()) {
+            this.watchNoteDirectory(directory)
+        }
+    }
+
+    watchNoteDirectory(directory) {
+        if (this.directoryWatchers.get(directory)) {
+            return
+        }
+        this.directoryWatchers.set(directory, null)
+        try {
+            const stats = fs.statSync(directory, { throwIfNoEntry: false })
+            if (!stats?.isDirectory()) {
+                return
+            }
+            const watcher = fs.watch(directory, async (eventType, filename) => {
+                if (!filename || this.directoryWatchers.get(directory) !== watcher) {
+                    return
+                }
+                const changedPath = join(directory, filename)
+                const directoryChanged = eventType === "rename" && this.directoryWatchers.has(changedPath)
+                if (directoryChanged) {
+                    this.syncDirectoryWatchers(changedPath)
+                }
                 for (const [path, buffer] of Object.entries(this.files)) {
-                    const content = await buffer.loadIfChanged()
-                    if (content !== null) {
-                        this.win.webContents.send("buffer:change", path, content)
+                    if (changedPath === buffer.fullPath ||
+                        (directoryChanged && buffer.fullPath.startsWith(changedPath + sep))) {
+                        try {
+                            await this.notifyIfChanged(path, buffer)
+                        } catch (error) {
+                            console.error("Failed to reload watched note", error)
+                        }
                     }
                 }
+            })
+            watcher.on("error", (error) => {
+                console.error(error)
+                if (this.directoryWatchers.get(directory) === watcher) {
+                    this.directoryWatchers.set(directory, null)
+                }
+                watcher.close()
+            })
+            this.directoryWatchers.set(directory, watcher)
+        } catch (error) {
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+                console.error(error)
             }
-            this.win.on("focus", this._onWindowFocus)
+        }
+    }
+
+    async notifyIfChanged(path, buffer) {
+        const content = await buffer.loadIfChanged()
+        if (content !== null) {
+            this.win.webContents.send("buffer:change", path, content)
         }
     }
 
     closeFile(path) {
         if (this.files[path]) {
             delete this.files[path]
+            if (isLinux && this._onWindowFocus) {
+                this.syncDirectoryWatchers()
+            }
         }
     }
 
     close() {
-        for (const buffer of Object.values(this.files)) {
-            this.closeFile(buffer.filePath)
-        }
         this.stopWatcher()
+        this.files = {}
     }
 
     stopWatcher() {
@@ -237,6 +322,10 @@ export class FileLibrary {
             this.watcher.close()
             this.watcher = null
         }
+        for (const watcher of this.directoryWatchers.values()) {
+            watcher?.close()
+        }
+        this.directoryWatchers.clear()
         if (this._onWindowFocus) {
             this.win.off("focus", this._onWindowFocus)
             this._onWindowFocus = null
