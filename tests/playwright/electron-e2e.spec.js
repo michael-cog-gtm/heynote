@@ -68,6 +68,7 @@ async function removeDirWithRetry(dirPath, retries = 10) {
 
 const test = base.extend({
     initialWindowConfig: [undefined, { option: true }],
+    positionInitialWindowAtLowerRight: [false, { option: true }],
 })
 
 test.describe('electron app', { tag: "@e2e" }, () => {
@@ -81,7 +82,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
     let userDataDir
     let page
 
-    test.beforeEach(async ({ initialWindowConfig }) => {
+    test.beforeEach(async ({ initialWindowConfig, positionInitialWindowAtLowerRight }) => {
         test.setTimeout(60000)
         await ensureElectronBuild()
         tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'heynote-e2e-'))
@@ -98,6 +99,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             env: {
                 ...process.env,
                 HEYNOTE_TEST_USER_DATA_DIR: userDataDir,
+                HEYNOTE_TEST_POSITION_AT_LOWER_RIGHT: positionInitialWindowAtLowerRight ? "1" : undefined,
             },
         })
 
@@ -222,6 +224,25 @@ test.describe('electron app', { tag: "@e2e" }, () => {
 
     test.describe("minimum window size", () => {
         test.use({ initialWindowConfig: { width: 100, height: 100 } })
+
+        test.describe("saved bounds at the lower-right corner", () => {
+            test.use({ positionInitialWindowAtLowerRight: true })
+
+            test("restores the enlarged window fully inside the primary display's work area", async () => {
+                await expect(page.locator(".status-block.settings")).toBeVisible()
+                const width = 680
+                const height = 480
+                const workArea = await electronApp.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
+                const x = workArea.x + workArea.width - width
+                const y = workArea.y + workArea.height - height
+
+                expect(x).toBeGreaterThanOrEqual(workArea.x)
+                expect(y).toBeGreaterThanOrEqual(workArea.y)
+                await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) =>
+                    BrowserWindow.getAllWindows()[0].getBounds()
+                )).toEqual({ x, y, width, height })
+            })
+        })
 
         test("keeps Settings usable after restoring and resizing the window", async () => {
             const minimumSize = [680, 480]
