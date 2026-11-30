@@ -1,6 +1,6 @@
 import fs from "fs"
 import os from "node:os"
-import { dirname, join, normalize } from "path"
+import { dirname, join, normalize, sep } from "path"
 
 import * as jetpack from "fs-jetpack";
 import { app, ipcMain, dialog } from "electron"
@@ -82,7 +82,7 @@ export class FileLibrary {
         }
         const buffer = this.files[path]
         if (isLinux && this._onWindowFocus) {
-            this.watchNoteDirectory(dirname(buffer.fullPath))
+            this.syncDirectoryWatchers()
         }
         return await buffer.load()
     }
@@ -192,9 +192,7 @@ export class FileLibrary {
             return
         }
         if (isLinux) {
-            for (const buffer of Object.values(this.files)) {
-                this.watchNoteDirectory(dirname(buffer.fullPath))
-            }
+            this.syncDirectoryWatchers()
         } else {
             this.watcher = fs.watch(
                 this.basePath, 
@@ -228,18 +226,53 @@ export class FileLibrary {
         this.win.on("focus", this._onWindowFocus)
     }
 
+    syncDirectoryWatchers(changedDirectory) {
+        const needed = new Set()
+        for (const buffer of Object.values(this.files)) {
+            let directory = dirname(buffer.fullPath)
+            while (!needed.has(directory)) {
+                needed.add(directory)
+                const parent = dirname(directory)
+                if (directory === this.basePath || parent === directory) {
+                    break
+                }
+                directory = parent
+            }
+        }
+        for (const [directory, watcher] of this.directoryWatchers) {
+            if (!needed.has(directory) || directory === changedDirectory ||
+                (changedDirectory && directory.startsWith(changedDirectory + sep))) {
+                watcher?.close()
+                this.directoryWatchers.delete(directory)
+            }
+        }
+        for (const directory of [...needed].sort()) {
+            this.watchNoteDirectory(directory)
+        }
+    }
+
     watchNoteDirectory(directory) {
-        if (this.directoryWatchers.has(directory)) {
+        if (this.directoryWatchers.get(directory)) {
             return
         }
+        this.directoryWatchers.set(directory, null)
         try {
+            const stats = fs.statSync(directory, { throwIfNoEntry: false })
+            if (!stats?.isDirectory()) {
+                return
+            }
             const watcher = fs.watch(directory, async (eventType, filename) => {
-                if (!filename) {
+                if (!filename || this.directoryWatchers.get(directory) !== watcher) {
                     return
                 }
                 const changedPath = join(directory, filename)
+                const directoryChanged = eventType === "rename" && this.directoryWatchers.has(changedPath)
+                if (directoryChanged) {
+                    this.syncDirectoryWatchers(changedPath)
+                }
                 for (const [path, buffer] of Object.entries(this.files)) {
-                    if (changedPath === buffer.fullPath) {
+                    if (changedPath === buffer.fullPath ||
+                        (directoryChanged && buffer.fullPath.startsWith(changedPath + sep))) {
                         await this.notifyIfChanged(path, buffer)
                     }
                 }
@@ -247,13 +280,15 @@ export class FileLibrary {
             watcher.on("error", (error) => {
                 console.error(error)
                 if (this.directoryWatchers.get(directory) === watcher) {
-                    this.directoryWatchers.delete(directory)
+                    this.directoryWatchers.set(directory, null)
                 }
                 watcher.close()
             })
             this.directoryWatchers.set(directory, watcher)
         } catch (error) {
-            console.error(error)
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+                console.error(error)
+            }
         }
     }
 
@@ -265,14 +300,10 @@ export class FileLibrary {
     }
 
     closeFile(path) {
-        const buffer = this.files[path]
-        if (buffer) {
+        if (this.files[path]) {
             delete this.files[path]
-            const directory = dirname(buffer.fullPath)
-            if (this.directoryWatchers.has(directory) &&
-                !Object.values(this.files).some((buffer) => dirname(buffer.fullPath) === directory)) {
-                this.directoryWatchers.get(directory).close()
-                this.directoryWatchers.delete(directory)
+            if (isLinux && this._onWindowFocus) {
+                this.syncDirectoryWatchers()
             }
         }
     }
@@ -288,7 +319,7 @@ export class FileLibrary {
             this.watcher = null
         }
         for (const watcher of this.directoryWatchers.values()) {
-            watcher.close()
+            watcher?.close()
         }
         this.directoryWatchers.clear()
         if (this._onWindowFocus) {

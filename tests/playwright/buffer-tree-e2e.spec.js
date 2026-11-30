@@ -126,10 +126,11 @@ test.describe("buffer tree folder e2e", { tag: "@e2e" }, () => {
         await expect(page.locator(".buffer-tree .folder", { hasText: "alpha" })).toBeVisible()
     })
 
-    test("reloads an open note in a folder after an external edit", async () => {
+    async function openFolderNote() {
         const folder = path.join(userDataDir, "notes", "work")
         const notePath = path.join(folder, "note.txt")
-        const noteHeader = '{"formatVersion":"2.0.0","name":"Folder note"}\n∞∞∞text-a;created=2026-01-01T00:00:00.000Z\n'
+        const noteHeader = JSON.stringify({ formatVersion: "2.0.0", name: "Folder note" })
+            + "\n∞∞∞text-a;created=2026-01-01T00:00:00.000Z\n"
         await fs.mkdir(folder)
         await fs.writeFile(notePath, noteHeader + "Original content")
 
@@ -140,6 +141,11 @@ test.describe("buffer tree folder e2e", { tag: "@e2e" }, () => {
         await page.getByRole("treeitem", { name: "Folder note", exact: true }).click()
         const editor = page.locator(".cm-content:visible")
         await expect(editor).toContainText("Original content")
+        return { folder, notePath, noteHeader, editor }
+    }
+
+    test("reloads an open note in a folder after an external edit", async () => {
+        const { notePath, noteHeader, editor } = await openFolderNote()
 
         await editor.press("End")
         await editor.press("!")
@@ -148,6 +154,25 @@ test.describe("buffer tree folder e2e", { tag: "@e2e" }, () => {
         await fs.writeFile(notePath, noteHeader + "Edited outside Heynote")
         await expect(editor).toContainText("Edited outside Heynote")
     })
+
+    for (const operation of ["rename", "delete"]) {
+        test(`reloads an open note after ${operation} and recreation of its folder`, async () => {
+            test.skip(process.platform !== "linux", "Exercises Linux directory watcher recovery")
+            const { folder, notePath, noteHeader, editor } = await openFolderNote()
+
+            if (operation === "rename") {
+                await fs.rename(folder, path.join(tmpRoot, "previous-work"))
+            } else {
+                await fs.rm(folder, { recursive: true })
+            }
+            await fs.mkdir(folder)
+            await fs.writeFile(notePath, noteHeader + "Restored content")
+            await expect(editor).toContainText("Restored content")
+
+            await fs.writeFile(notePath, noteHeader + "Edited after restoration")
+            await expect(editor).toContainText("Edited after restoration")
+        })
+    }
 
     test("deletes empty folder from buffer-tree flow", async () => {
         await ensureLeftPanelVisible()
