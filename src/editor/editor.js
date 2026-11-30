@@ -87,6 +87,8 @@ export class HeynoteEditor {
         this.spellcheckCompartment = new Compartment
         this.setDefaultBlockLanguage(defaultBlockToken, defaultBlockAutoDetect)
         this.contentLoaded = false
+        this.saveOnUnload = true
+        this.autoSavePlugin = autoSaveContent(this, AUTO_SAVE_INTERVAL)
         this.notesStore = useHeynoteStore()
         this.errorStore = useErrorStore()
         this.name = ""
@@ -125,7 +127,7 @@ export class HeynoteEditor {
                     return {class: view.state.facet(EditorView.darkTheme) ? "dark-theme" : "light-theme"}
                 }),
 
-                autoSaveContent(this, AUTO_SAVE_INTERVAL),
+                this.autoSavePlugin,
 
                 imageExtension(),
 
@@ -145,9 +147,12 @@ export class HeynoteEditor {
         })
 
         // make sure saveFunction is called when page is unloaded
-        window.addEventListener("beforeunload", () => {
-            this.save()
-        })
+        this.onBeforeUnload = () => {
+            if (this.saveOnUnload) {
+                this.save()
+            }
+        }
+        window.addEventListener("beforeunload", this.onBeforeUnload)
 
         this.view = new EditorView({
             state: state,
@@ -180,8 +185,16 @@ export class HeynoteEditor {
             return
         }
         //console.log("saving:", this.path)
+        const diskContent = this.diskContent
         this.diskContent = content
-        await window.heynote.buffer.save(this.path, content)
+        try {
+            await window.heynote.buffer.save(this.path, content)
+        } catch (error) {
+            if (this.diskContent === content) {
+                this.diskContent = diskContent
+            }
+            throw error
+        }
     }
 
     getContent() {
@@ -201,6 +214,35 @@ export class HeynoteEditor {
             console.trace()
         }
         return this.note.serialize()
+    }
+
+    cancelPendingSave() {
+        this.view.plugin(this.autoSavePlugin)?.cancel()
+    }
+
+    getContentForWindowClose(keepWindow) {
+        const content = this.getContent()
+        if (!keepWindow) {
+            return content
+        }
+        if (content === this.diskContent) {
+            return
+        }
+
+        const savedNote = NoteFormat.load(this.diskContent)
+        const state = this.view.state
+        const savedDoc = state.toText(savedNote.content)
+        const savedSelection = savedNote.cursors
+            ? EditorSelection.fromJSON(savedNote.cursors)
+            : EditorSelection.single(savedDoc.length)
+        const savedFolds = savedNote.foldedRanges
+        const currentFolds = this.note.foldedRanges
+        if (!state.doc.eq(savedDoc) || !state.selection.eq(savedSelection) ||
+            this.note.metadata.name !== savedNote.metadata.name ||
+            currentFolds.length !== savedFolds.length ||
+            currentFolds.some(({ from, to }, i) => from !== savedFolds[i].from || to !== savedFolds[i].to)) {
+            return content
+        }
     }
 
     async loadContent() {
@@ -466,11 +508,13 @@ export class HeynoteEditor {
     }
 
     destroy(save=true) {
+        window.removeEventListener("beforeunload", this.onBeforeUnload)
+        this.cancelPendingSave()
         if (this.onChange) {
             window.heynote.buffer.removeOnChangeCallback(this.path, this.onChange)
         }
         if (save) {
-            this.save()
+            this.save().catch((error) => this.errorStore.addError(`Failed to save note: ${error.message}`))
         }
         this.view.destroy()
         window.heynote.buffer.close(this.path)

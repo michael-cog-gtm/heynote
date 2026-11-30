@@ -11,6 +11,10 @@ export const autoSaveContent = (editor, interval) => {
 
     return ViewPlugin.fromClass(
         class {
+            cancel() {
+                save.clear()
+            }
+
             update(update) {
                 if (update.docChanged) {
                     const initialSetContent = update.transactions.flatMap(t => t.annotations).some(a => a.value === SET_CONTENT)

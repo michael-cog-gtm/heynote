@@ -1,6 +1,7 @@
 import fs from "fs"
+import { randomUUID } from "node:crypto"
 import os from "node:os"
-import { join, basename } from "path"
+import { join, basename, dirname, relative, isAbsolute, sep } from "path"
 
 import * as jetpack from "fs-jetpack";
 import { app, ipcMain, dialog } from "electron"
@@ -9,7 +10,7 @@ import * as mimetypes from "mime-types"
 import CONFIG from "../config"
 import { SCRATCH_FILE_NAME, IMAGE_MIME_TYPES } from "../../src/common/constants"
 import { NoteFormat } from "../../src/common/note-format"
-import { isDev } from '../detect-platform';
+import { isDev, isMac } from '../detect-platform';
 import { initialContent, initialDevContent } from '../initial-content'
 import { getImgReferences } from "./ripgrep.js"
 
@@ -22,6 +23,35 @@ let library
 const untildify = (pathWithTilde) => {
     const homeDir = os.homedir()
     return homeDir ? pathWithTilde.replace(/^~(?=$|\/|\\)/, homeDir) : pathWithTilde
+}
+
+const isMissingNote = (error) => ["ENOENT", "ENOTDIR"].includes(error.code)
+const isUnreadableNote = (error) => ["EACCES", "EPERM", "EISDIR", "ERR_NOTE_NOT_REGULAR"].includes(error.code)
+
+function requireRegularNote(stats, path) {
+    if (!stats.isFile()) {
+        throw Object.assign(new Error(`Not a regular note file: ${path}`), { code: "ERR_NOTE_NOT_REGULAR" })
+    }
+    return stats
+}
+
+function sameNoteVersion(a, b) {
+    return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+        a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+}
+
+function writeExclusive(path, content) {
+    const fd = fs.openSync(path, "wx", 0o600)
+    try {
+        try {
+            fs.writeFileSync(fd, content)
+        } finally {
+            fs.closeSync(fd)
+        }
+    } catch (error) {
+        fs.unlinkSync(path)
+        throw error
+    }
 }
 
 async function readNoteMetadata(filePath) {
@@ -57,7 +87,7 @@ export class FileLibrary {
         this.watcher = null;
         this.contentSaved = false
         this.onChangeCallback = null
-        this._onWindowFocus = null
+        this._refreshOpenNotes = null
 
         // create scratch.txt if it doesn't exist
         if (!this.jetpack.exists(SCRATCH_FILE_NAME)) {
@@ -78,7 +108,7 @@ export class FileLibrary {
         if (this.files[path]) {
             return this.files[path].load()
         }
-        const fullPath = fs.realpathSync(join(this.basePath, path))
+        const fullPath = join(this.basePath, path)
         this.files[path] = new NoteBuffer({fullPath, library:this})
         return await this.files[path].load()
     }
@@ -87,7 +117,15 @@ export class FileLibrary {
         if (!this.files[path]) {
             throw new Error(`File not loaded: ${path}`)
         }
-        return await this.files[path].save(content)
+        return this.files[path].save(content)
+    }
+
+    async saveForWindowClose(path, content, diskContent) {
+        const buffer = this.files[path]
+        if (!buffer) {
+            return false
+        }
+        return await buffer.saveIfUnchanged(content, diskContent)
     }
 
     async create(path, content) {
@@ -185,6 +223,19 @@ export class FileLibrary {
 
     setupWatcher() {
         if (!this.watcher) {
+            const canPublish = () => !isMac || this.win.isVisible()
+            const refresh = async (path, buffer) => {
+                if (canPublish()) {
+                    await buffer.loadIfChanged((content) => {
+                        if (!this.watcher || !canPublish() || this.files[path] !== buffer) {
+                            return false
+                        }
+                        this.win.webContents.send("buffer:change", path, content)
+                        return true
+                    })
+                }
+            }
+
             this.watcher = fs.watch(
                 this.basePath, 
                 {
@@ -196,10 +247,7 @@ export class FileLibrary {
                     //console.log("File changed", eventType, changedPath)
                     for (const [path, buffer] of Object.entries(this.files)) {
                         if (changedPath === basename(path)) {
-                            const content = await buffer.loadIfChanged()
-                            if (content !== null) {
-                                this.win.webContents.send("buffer:change", path, content)
-                            }
+                            await refresh(path, buffer)
                         }
                     }
                 }
@@ -207,15 +255,15 @@ export class FileLibrary {
             
             // fs.watch() is unreliable in some cases, e.g. OneDrive on Windows. Therefor we'll load the open buffer files 
             // and check for changes when the window gets focus.
-            this._onWindowFocus = async (event) => {
+            this._refreshOpenNotes = async () => {
                 for (const [path, buffer] of Object.entries(this.files)) {
-                    const content = await buffer.loadIfChanged()
-                    if (content !== null) {
-                        this.win.webContents.send("buffer:change", path, content)
-                    }
+                    await refresh(path, buffer)
                 }
             }
-            this.win.on("focus", this._onWindowFocus)
+            this.win.on("focus", this._refreshOpenNotes)
+            if (isMac) {
+                this.win.on("show", this._refreshOpenNotes)
+            }
         }
     }
 
@@ -237,9 +285,12 @@ export class FileLibrary {
             this.watcher.close()
             this.watcher = null
         }
-        if (this._onWindowFocus) {
-            this.win.off("focus", this._onWindowFocus)
-            this._onWindowFocus = null
+        if (this._refreshOpenNotes) {
+            this.win.off("focus", this._refreshOpenNotes)
+            if (isMac) {
+                this.win.off("show", this._refreshOpenNotes)
+            }
+            this._refreshOpenNotes = null
         }
     }
 
@@ -325,7 +376,22 @@ export class NoteBuffer {
     }
 
     async read() {
-        return await this.library.jetpack.read(this.fullPath, 'utf8')
+        try {
+            requireRegularNote(await fs.promises.stat(this.fullPath), this.fullPath)
+            const file = await fs.promises.open(this.fullPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+            try {
+                const stats = requireRegularNote(await file.stat({ bigint: true }), this.fullPath)
+                const content = await file.readFile("utf8")
+                return { stats, content }
+            } finally {
+                await file.close()
+            }
+        } catch (error) {
+            if (isMissingNote(error)) {
+                return undefined
+            }
+            throw error
+        }
     }
 
     /**
@@ -333,37 +399,88 @@ export class NoteBuffer {
      * _lastKnownContent will be out of sync. If you just want to read the content, use read() instead.
      */
     async load() {
-        const content = await this.read()
+        const content = (await this.read())?.content
         this._lastKnownContent = content
         return content
     }
 
     /**
-     * loadIfChanged() will only return the content if it has changed since the last time it was loaded.
-     * If content is returned, the note buffer must be updated with the new content in order to keep the
-     * _lastKnownContent in sync.
+     * Publish a changed snapshot synchronously, before another save can replace it.
+     * A publisher that returns false leaves the change pending for the next refresh.
      */
-    async loadIfChanged() {
-        const content = await this.read()
-        // if the file was removed (e.g. during an atomic save) the content will be undefined
-        if (content !== undefined && this._lastKnownContent !== content) {
-            this._lastKnownContent = content
-            return content
+    async loadIfChanged(publish = () => true) {
+        try {
+            const snapshot = await this.read()
+            if (snapshot && this._lastKnownContent !== snapshot.content &&
+                sameNoteVersion(snapshot.stats, this.stat()) && publish(snapshot.content)) {
+                this._lastKnownContent = snapshot.content
+                return snapshot.content
+            }
+        } catch (error) {
+            if (!isMissingNote(error) && !isUnreadableNote(error)) {
+                throw error
+            }
         }
         return null
     }
 
-    async save(content) {
-        this._lastKnownContent = content
-        const saveResult = await this.library.jetpack.write(this.fullPath, content, {
-            atomic: true,
-            mode: '600',
-        })
-        return saveResult
+    stat() {
+        return requireRegularNote(fs.statSync(this.fullPath, { bigint: true }), this.fullPath)
     }
 
-    exists() {
-        return jetpack.exists(this.fullPath) === "file"
+    getWriteTarget() {
+        try {
+            const parent = fs.realpathSync(dirname(this.fullPath))
+            const location = relative(this.library.basePath, parent)
+            if (location === ".." || location.startsWith(".." + sep) || isAbsolute(location)) {
+                throw Object.assign(new Error(`Note is outside the library: ${this.fullPath}`), { code: "ERR_NOTE_OUTSIDE_LIBRARY" })
+            }
+            const path = join(parent, basename(this.fullPath))
+            return { path, stats: requireRegularNote(fs.lstatSync(path, { bigint: true }), path) }
+        } catch (error) {
+            if (!isMissingNote(error)) {
+                throw error
+            }
+        }
+    }
+
+    async saveIfUnchanged(content, diskContent) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (!this.getWriteTarget()) {
+                return false
+            }
+            const snapshot = await this.read()
+            const target = this.getWriteTarget()
+            if (!target) {
+                return false
+            }
+            if (!snapshot || !sameNoteVersion(snapshot.stats, target.stats)) {
+                continue
+            }
+            if (snapshot.content !== diskContent) {
+                return false
+            }
+            return this.write(target.path, content)
+        }
+        throw Object.assign(new Error(`Note changed repeatedly during save: ${this.fullPath}`), { code: "ERR_NOTE_UNSTABLE" })
+    }
+
+    save(content) {
+        const target = this.getWriteTarget()
+        return target ? this.write(target.path, content) : false
+    }
+
+    write(path, content) {
+        const temporaryPath = join(dirname(path), `.heynote-${randomUUID()}.tmp`)
+        writeExclusive(temporaryPath, content)
+        try {
+            fs.renameSync(temporaryPath, path)
+        } catch (error) {
+            fs.unlinkSync(temporaryPath)
+            throw error
+        }
+        this._lastKnownContent = content
+        return true
     }
 }
 
@@ -405,15 +522,6 @@ export function setupFileLibraryEventHandlers() {
     ipcMain.handle('buffer:close', async (event, path) => {
         return await library.closeFile(path)
     });
-
-    ipcMain.handle('buffer:saveAndQuit', async (event, contents) => {
-        library.stopWatcher()
-        for (const [path, content] of contents) {
-            await library.save(path, content)
-        }
-        library.contentSaved = true
-        app.quit()
-    })
 
     ipcMain.handle('buffer:move', async (event, path, newPath) => {
         return await library.move(path, newPath)

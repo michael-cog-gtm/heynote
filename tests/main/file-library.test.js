@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { execFileSync } from "node:child_process"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -44,6 +45,7 @@ describe("FileLibrary", () => {
     })
 
     afterEach(() => {
+        vi.restoreAllMocks()
         if (library) {
             library.close()
             library = null
@@ -68,6 +70,194 @@ describe("FileLibrary", () => {
         await library.save("note.txt", "updated")
         const updated = fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")
         expect(updated).toBe("updated")
+    })
+
+    it("skips stale close saves and does not recreate deleted notes on autosave", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const notePath = path.join(tmpDir, "note.txt")
+
+        fs.writeFileSync(notePath, "external edit")
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
+        expect(fs.readFileSync(notePath, "utf8")).toBe("external edit")
+
+        fs.unlinkSync(notePath)
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
+        await library.save("note.txt", "local edit")
+        expect(fs.existsSync(notePath)).toBe(false)
+    })
+
+    function afterReadingNote(notePath, action) {
+        const fullPath = fs.realpathSync(notePath)
+        const open = fs.promises.open
+        vi.spyOn(fs.promises, "open").mockImplementation(async (filePath, ...options) => {
+            const handle = await open(filePath, ...options)
+            if (filePath === fullPath) {
+                const readFile = handle.readFile.bind(handle)
+                vi.spyOn(handle, "readFile").mockImplementationOnce(async (...args) => {
+                    const content = await readFile(...args)
+                    await action()
+                    return content
+                })
+            }
+            return handle
+        })
+    }
+
+    it.each([
+        ["synced edit", false, "synced edit"],
+        ["original", true, "local edit"],
+    ])("rechecks the baseline after an atomic replacement with %s", async (replacementContent, saved, finalContent) => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        const replacement = path.join(tmpDir, "replacement.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        fs.writeFileSync(replacement, replacementContent)
+        let replaced = false
+        afterReadingNote(notePath, () => {
+            if (!replaced) {
+                fs.renameSync(replacement, notePath)
+                replaced = true
+            }
+        })
+
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(saved)
+        expect(fs.readFileSync(notePath, "utf8")).toBe(finalContent)
+    })
+
+    it("reports a failed close save when the note keeps being replaced with identical bytes", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        const replacement = path.join(tmpDir, "replacement.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const replace = vi.fn(() => {
+            fs.writeFileSync(replacement, original)
+            fs.renameSync(replacement, notePath)
+        })
+        afterReadingNote(notePath, replace)
+
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_UNSTABLE" })
+        expect(replace).toHaveBeenCalledTimes(3)
+        expect(fs.readFileSync(notePath, "utf8")).toBe(original)
+    })
+
+    it("rejects saves after a cached note's parent is redirected outside the library", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        const root = path.join(tmpDir, "library")
+        const outside = path.join(tmpDir, "library-outside")
+        fs.mkdirSync(root)
+        fs.mkdirSync(outside)
+        library = new FileLibrary(root, {})
+        await library.create("folder/note.txt", "original")
+        const original = await library.load("folder/note.txt")
+        const externalNote = path.join(outside, "note.txt")
+        fs.writeFileSync(externalNote, original)
+        fs.renameSync(path.join(root, "folder"), path.join(root, "old-folder"))
+        fs.symlinkSync(outside, path.join(root, "folder"), "junction")
+
+        await expect(library.save("folder/note.txt", "local edit"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_OUTSIDE_LIBRARY" })
+        await expect(library.saveForWindowClose("folder/note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_OUTSIDE_LIBRARY" })
+        expect(fs.readFileSync(externalNote, "utf8")).toBe(original)
+    })
+
+    it.skipIf(process.platform === "win32")("rejects saves through a note symlink present at load time", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("target.txt", "original")
+        fs.symlinkSync("target.txt", path.join(tmpDir, "note.txt"))
+        const original = await library.load("note.txt")
+
+        await expect(library.save("note.txt", "local edit")).rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        expect(fs.readFileSync(path.join(tmpDir, "target.txt"), "utf8")).toBe("original")
+    })
+
+    it("saves without overwriting or deleting an abandoned legacy staging file", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        const abandoned = path.join(tmpDir, "note.txt.__new__")
+        fs.writeFileSync(abandoned, "abandoned data")
+        await expect(library.save("note.txt", "local edit")).resolves.toBe(true)
+        expect(fs.readFileSync(abandoned, "utf8")).toBe("abandoned data")
+        expect(fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")).toBe("local edit")
+    })
+
+    it.skipIf(process.platform === "win32")("does not follow a symlink at the legacy atomic staging path", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const target = path.join(tmpDir, "target.txt")
+        fs.writeFileSync(target, "untouched")
+        fs.symlinkSync(target, path.join(tmpDir, "note.txt.__new__"))
+
+        await expect(library.saveForWindowClose("note.txt", "local edit", original)).resolves.toBe(true)
+        expect(fs.readFileSync(target, "utf8")).toBe("untouched")
+        expect(fs.lstatSync(path.join(tmpDir, "note.txt.__new__")).isSymbolicLink()).toBe(true)
+    })
+
+    it.each(["writeFileSync", "renameSync"])("cleans up owned staging after %s fails", async (operation) => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        const files = fs.readdirSync(tmpDir).sort()
+        const failure = new Error("staging failed")
+        const stub = vi.spyOn(fs, operation).mockImplementationOnce(() => { throw failure })
+
+        await expect(library.save("note.txt", "local edit")).rejects.toThrow(failure)
+        stub.mockRestore()
+        expect(fs.readdirSync(tmpDir).sort()).toEqual(files)
+        expect(fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")).toBe("original")
+        await expect(library.save("note.txt", "local edit")).resolves.toBe(true)
+    })
+
+    it("never publishes a stale refresh after autosave replaces the note", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        fs.writeFileSync(notePath, "older disk edit")
+        const publish = vi.fn(() => true)
+        afterReadingNote(notePath, () => library.save("note.txt", "new autosave"))
+
+        expect(await library.files["note.txt"].loadIfChanged(publish)).toBeNull()
+        expect(publish).not.toHaveBeenCalled()
+        vi.restoreAllMocks()
+        expect(await library.files["note.txt"].loadIfChanged()).toBeNull()
+        expect(fs.readFileSync(notePath, "utf8")).toBe("new autosave")
+    })
+
+    it.skipIf(process.platform === "win32")("rejects non-regular notes without reading them", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        fs.unlinkSync(notePath)
+        execFileSync("mkfifo", [notePath])
+
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.save("note.txt", "local edit"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.load("note.txt"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.files["note.txt"].loadIfChanged()).resolves.toBeNull()
+        expect(fs.statSync(notePath).isFIFO()).toBe(true)
     })
 
     it("moves and deletes notes", async () => {

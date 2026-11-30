@@ -1,10 +1,10 @@
-import { app, BrowserWindow, Tray, shell, ipcMain, Menu, nativeTheme, globalShortcut, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, Tray, shell, ipcMain, Menu, nativeTheme, globalShortcut, nativeImage, screen, dialog } from 'electron'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import fs from "fs"
 
 import { 
-    WINDOW_CLOSE_EVENT, WINDOW_FULLSCREEN_STATE, WINDOW_FOCUS_STATE, FOCUS_EDITOR_EVENT, SETTINGS_CHANGE_EVENT,
+    WINDOW_CLOSE_EVENT, WINDOW_CLOSE_READY, WINDOW_FULLSCREEN_STATE, WINDOW_FOCUS_STATE, WINDOW_VISIBILITY_STATE, FOCUS_EDITOR_EVENT, SETTINGS_CHANGE_EVENT,
     TITLE_BAR_BG_LIGHT, TITLE_BAR_BG_LIGHT_BLURRED, TITLE_BAR_BG_DARK, TITLE_BAR_BG_DARK_BLURRED,
     SCRATCH_FILE_NAME, SAVE_TABS_STATE, LOAD_TABS_STATE, CONTEXT_MENU_CLOSED, GET_SYSTEM_LOCALE,
     LIBRARY_SEARCH_START, LIBRARY_SEARCH_CANCEL, LIBRARY_SEARCH_MATCH, LIBRARY_SEARCH_DONE, LIBRARY_SEARCH_ERROR,
@@ -81,12 +81,17 @@ if (isBetaVersion) {
 }
 
 let forceQuit = false
+let windowClose = { ready: false, pending: false }
 export function setForceQuit() {
     forceQuit = true
 }
 export function quit() {
     setForceQuit()
     app.quit()
+}
+
+function shouldKeepWindowOnClose() {
+    return isMac && !forceQuit
 }
 
 function getVisibleWindowBounds(bounds: { width: number, height: number, x?: number, y?: number }) {
@@ -216,6 +221,17 @@ async function createWindow() {
         } : {})
     }, windowBounds))
 
+    const resetWindowClose = () => {
+        windowClose = { ready: false, pending: false }
+    }
+    resetWindowClose()
+    win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) {
+            resetWindowClose()
+        }
+    })
+    win.webContents.on("render-process-gone", resetWindowClose)
+
     win.on("maximize", () => {
         currentWindowIsMaximized = true
     })
@@ -233,7 +249,7 @@ async function createWindow() {
     })
 
     win.on("close", (event) => {
-        if (!forceQuit && CONFIG.get("settings.showInMenu")) {
+        if (!isMac && !forceQuit && CONFIG.get("settings.showInMenu")) {
             event.preventDefault()
             win.hide()
             return
@@ -247,21 +263,27 @@ async function createWindow() {
             visibleOnQuit: win.isVisible(),
         })
 
-        // Prevent the window from closing, and send a message to the renderer which will in turn
-        // send a message to the main process to save the current buffer and close the window.
-        if (!!fileLibrary && !fileLibrary.contentSaved) {
+        if (fileLibrary && !fileLibrary.contentSaved && windowClose.ready) {
             event.preventDefault()
-            win?.webContents.send(WINDOW_CLOSE_EVENT)
+            if (!windowClose.pending) {
+                windowClose.pending = true
+                win?.webContents.send(WINDOW_CLOSE_EVENT, shouldKeepWindowOnClose())
+            }
+        } else if (shouldKeepWindowOnClose()) {
+            event.preventDefault()
+            win.hide()
         }
     })
 
     win.on("hide", () => {
+        win.webContents.send(WINDOW_VISIBILITY_STATE, win.isVisible())
         if (isWindows && CONFIG.get("settings.showInMenu")) {
             win.setSkipTaskbar(true)
         }
     })
 
     win.on("show", () => {
+        win.webContents.send(WINDOW_VISIBILITY_STATE, win.isVisible())
         if (isWindows && CONFIG.get("settings.showInMenu")) {
             win.setSkipTaskbar(false)
         }
@@ -527,6 +549,80 @@ app.on('activate', () => {
         showWindow()
     } else {
         createWindow()
+    }
+})
+
+ipcMain.handle(WINDOW_CLOSE_READY, (event, ready: boolean) => {
+    if (win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) {
+        windowClose.ready = ready
+        if (ready) {
+            event.sender.send(WINDOW_VISIBILITY_STATE, win.isVisible())
+        }
+    }
+})
+
+ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
+    const library = fileLibrary
+    const window = BrowserWindow.fromWebContents(event.sender)
+    const closeRequest = windowClose
+    if (!library || !window || window !== win || event.senderFrame !== window.webContents.mainFrame || !closeRequest.pending) {
+        return
+    }
+    try {
+        const savedPaths = []
+        const failedPaths = []
+        for (const [path, content, diskContent] of contents) {
+            if (closeRequest !== windowClose) {
+                return
+            }
+            try {
+                if (await library.saveForWindowClose(path, content, diskContent)) {
+                    savedPaths.push(path)
+                }
+            } catch (error) {
+                console.error("Could not save a note while closing the window:", error)
+                failedPaths.push(path)
+            }
+        }
+        if (closeRequest !== windowClose) {
+            return
+        }
+        const keepWindow = shouldKeepWindowOnClose()
+        if (failedPaths.length) {
+            if (!window.isVisible()) {
+                showWindow()
+            }
+            const consequence = keepWindow
+                ? "close the window and keep the unsaved edits in memory"
+                : "quit and discard the unsaved edits"
+            const { response } = await dialog.showMessageBox(window, {
+                type: "warning",
+                title: "Heynote",
+                message: "Heynote couldn't save some notes.",
+                detail: `The following notes could not be saved:\n\n${failedPaths.join("\n")}\n\nKeep Heynote open to retry, or ${consequence}.`,
+                buttons: ["Keep Heynote Open", keepWindow ? "Close Anyway" : "Quit Without Saving"],
+                defaultId: 0,
+                cancelId: 0,
+            })
+            if (closeRequest !== windowClose) {
+                return
+            }
+            if (response !== 1) {
+                forceQuit = false
+                showWindow()
+                return savedPaths
+            }
+        }
+        if (keepWindow) {
+            forceQuit = false
+            window.hide()
+            return savedPaths
+        }
+        library.stopWatcher()
+        library.contentSaved = true
+        app.quit()
+    } finally {
+        closeRequest.pending = false
     }
 })
 

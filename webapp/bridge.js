@@ -284,7 +284,7 @@ const Heynote = {
             localStorage.removeItem(noteKey(path))
         },
 
-        async saveAndQuit(contents) {
+        async saveForWindowClose(contents) {
             for (const [path, content] of contents) {
                 localStorage.setItem(noteKey(path), content)
             }

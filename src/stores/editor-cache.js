@@ -1,6 +1,7 @@
 import { toRaw, watch } from 'vue';
 import { defineStore } from "pinia"
 import { NoteFormat } from "../common/note-format"
+import { WINDOW_VISIBILITY_STATE } from "../common/constants"
 
 import { useSettingsStore } from './settings-store'
 import { useErrorStore } from './error-store'
@@ -21,6 +22,7 @@ export const useEditorCacheStore = defineStore("editorCache", {
         themeWatchHandler: null,
         containerElement: null,
         cleanupTimer: null,
+        windowVisible: false,
     }),
 
     actions: {
@@ -100,6 +102,10 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         freeStaleEditors() {
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp && !this.windowVisible) {
+                return
+            }
             let pathsToFree = []
             for (let i=0; i<this.lru.length-NUM_EDITOR_INSTANCES; i++) {
                 let path = this.lru[i]
@@ -147,8 +153,16 @@ export const useEditorCacheStore = defineStore("editorCache", {
             })
         },
 
+        setWindowVisibility(event, visible) {
+            this.windowVisible = visible
+        },
+
         setUp(containerElement) {
             this.containerElement = containerElement
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp) {
+                window.heynote.mainProcess.on(WINDOW_VISIBILITY_STATE, this.setWindowVisibility)
+            }
             const settingsStore = useSettingsStore()
             this.watchHandler = watch(() => settingsStore.settings, (newSettings, oldSettings) => {
                 //console.log("Settings changed (watch)", newSettings, oldSettings)
@@ -214,6 +228,11 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         tearDown() {
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp) {
+                window.heynote.mainProcess.off(WINDOW_VISIBILITY_STATE, this.setWindowVisibility)
+                this.windowVisible = false
+            }
             if (this.watchHandler) {
                 this.watchHandler()
             }
@@ -256,8 +275,35 @@ export const useEditorCacheStore = defineStore("editorCache", {
             //console.log("LRU", this.lru)
         },
 
-        getAllBufferContent() {
-            return Object.entries(this.cache).map(([path, editor]) => [path, editor.getContent()])
+        async saveForWindowClose(keepWindow) {
+            const contents = []
+            for (const [path, editor] of Object.entries(toRaw(this.cache))) {
+                editor.cancelPendingSave()
+                if (!window.heynote.platform.isWebApp) {
+                    editor.saveOnUnload = false
+                }
+                if (!editor.contentLoaded || editor.view.state.readOnly) {
+                    continue
+                }
+                const content = editor.getContentForWindowClose(keepWindow)
+                if (content !== undefined) {
+                    contents.push([path, content, editor.diskContent])
+                }
+            }
+
+            const savedPaths = await window.heynote.buffer.saveForWindowClose(contents)
+            if (savedPaths) {
+                this.eachEditor((editor) => {
+                    editor.saveOnUnload = true
+                })
+                const saved = new Set(savedPaths)
+                for (const [path, content, diskContent] of contents) {
+                    const editor = toRaw(this.cache[path])
+                    if (saved.has(path) && editor?.diskContent === diskContent) {
+                        editor.diskContent = content
+                    }
+                }
+            }
         },
     },
 })
