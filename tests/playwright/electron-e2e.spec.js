@@ -284,6 +284,9 @@ test.describe('electron app', { tag: "@e2e" }, () => {
 
     for (const trigger of ["Quit", "window close"]) {
         test(`${trigger} works before the editor has a close listener`, async () => {
+            await expect.poll(() => page.evaluate(() => (
+                window.heynote?.buffer.exists("scratch.txt").catch(() => false)
+            ))).toBe(true)
             const editorUrl = page.url()
             await page.goto("about:blank")
             expect(await page.evaluate(() => window._heynote_editor)).toBeUndefined()
@@ -296,8 +299,14 @@ test.describe('electron app', { tag: "@e2e" }, () => {
                 }
             }, trigger)
             if (trigger === "Quit" || process.platform !== "darwin") {
-                await Promise.all([electronApp.waitForEvent("close"), requestClose()])
-                electronApp = null
+                try {
+                    await Promise.all([electronApp.waitForEvent("close", { timeout: 5000 }), requestClose()])
+                } catch (error) {
+                    await electronApp.evaluate(({ app }) => app.exit()).catch(() => {})
+                    throw error
+                } finally {
+                    electronApp = null
+                }
                 return
             }
 

@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { execFileSync } from "node:child_process"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -85,6 +86,25 @@ describe("FileLibrary", () => {
         expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
         await library.save("note.txt", "local edit")
         expect(fs.existsSync(notePath)).toBe(false)
+    })
+
+    it.skipIf(process.platform === "win32")("rejects non-regular notes without reading them", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        fs.unlinkSync(notePath)
+        execFileSync("mkfifo", [notePath])
+
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.save("note.txt", "local edit"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.load("note.txt"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.files["note.txt"].loadIfChanged()).resolves.toBeNull()
+        expect(fs.statSync(notePath).isFIFO()).toBe(true)
     })
 
     it("moves and deletes notes", async () => {

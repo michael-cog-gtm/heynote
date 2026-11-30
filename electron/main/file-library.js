@@ -24,6 +24,15 @@ const untildify = (pathWithTilde) => {
     return homeDir ? pathWithTilde.replace(/^~(?=$|\/|\\)/, homeDir) : pathWithTilde
 }
 
+const isMissingNote = (error) => ["ENOENT", "ENOTDIR"].includes(error.code)
+const isUnreadableNote = (error) => ["EACCES", "EPERM", "EISDIR", "ERR_NOTE_NOT_REGULAR"].includes(error.code)
+
+function requireRegularNote(stats, path) {
+    if (!stats.isFile()) {
+        throw Object.assign(new Error(`Not a regular note file: ${path}`), { code: "ERR_NOTE_NOT_REGULAR" })
+    }
+}
+
 async function readNoteMetadata(filePath) {
     const chunks = []
     for await (let chunk of fs.createReadStream(filePath, { start: 0, end:4000 })) {
@@ -95,20 +104,11 @@ export class FileLibrary {
         if (!buffer) {
             return false
         }
-        let currentContent
-        try {
-            currentContent = this.jetpack.read(buffer.fullPath, "utf8")
-        } catch (error) {
-            if (["EACCES", "EPERM", "EISDIR", "ENOTDIR"].includes(error.code)) {
-                return false
-            }
-            throw error
-        }
+        const currentContent = await buffer.read()
         if (currentContent === undefined || currentContent !== diskContent) {
             return false
         }
-        await buffer.save(content)
-        return true
+        return await buffer.save(content)
     }
 
     async create(path, content) {
@@ -346,7 +346,21 @@ export class NoteBuffer {
     }
 
     async read() {
-        return await this.library.jetpack.read(this.fullPath, 'utf8')
+        try {
+            requireRegularNote(await fs.promises.stat(this.fullPath), this.fullPath)
+            const file = await fs.promises.open(this.fullPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+            try {
+                requireRegularNote(await file.stat(), this.fullPath)
+                return await file.readFile("utf8")
+            } finally {
+                await file.close()
+            }
+        } catch (error) {
+            if (isMissingNote(error)) {
+                return undefined
+            }
+            throw error
+        }
     }
 
     /**
@@ -365,7 +379,15 @@ export class NoteBuffer {
      * _lastKnownContent in sync.
      */
     async loadIfChanged() {
-        const content = await this.read()
+        let content
+        try {
+            content = await this.read()
+        } catch (error) {
+            if (isUnreadableNote(error)) {
+                return null
+            }
+            throw error
+        }
         // if the file was removed (e.g. during an atomic save) the content will be undefined
         if (content !== undefined && this._lastKnownContent !== content) {
             this._lastKnownContent = content
@@ -375,19 +397,20 @@ export class NoteBuffer {
     }
 
     async save(content) {
-        if (!this.exists()) {
-            return
+        try {
+            requireRegularNote(fs.statSync(this.fullPath), this.fullPath)
+        } catch (error) {
+            if (isMissingNote(error)) {
+                return false
+            }
+            throw error
         }
-        const saveResult = await this.library.jetpack.write(this.fullPath, content, {
+        this.library.jetpack.write(this.fullPath, content, {
             atomic: true,
             mode: '600',
         })
         this._lastKnownContent = content
-        return saveResult
-    }
-
-    exists() {
-        return jetpack.exists(this.fullPath) === "file"
+        return true
     }
 }
 
