@@ -248,9 +248,16 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             await expect(dialog.getByRole("heading", { name: "Settings", exact: true })).toBeInViewport({ ratio: 1 })
             for (const tab of ["General", "Editing", "Appearance", "Key Bindings", "Updates"]) {
                 await dialog.getByText(tab, { exact: true }).click()
+                await expect.poll(() => content.evaluate(el => el.scrollTop)).toBe(0)
                 await expect.poll(() => content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
                 await expect(closeButton).toBeInViewport({ ratio: 1 })
                 await expect.poll(() => dialog.evaluate(el => el.scrollHeight === el.clientHeight && el.scrollTop === 0)).toBe(true)
+                if (tab === "Appearance") {
+                    expect(await content.evaluate(el => {
+                        el.scrollTop = 100
+                        return el.scrollTop
+                    })).toBeGreaterThan(0)
+                }
             }
             await expect(closeButton).toBeInViewport({ ratio: 1 })
             await closeButton.click()

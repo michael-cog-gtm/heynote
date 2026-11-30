@@ -104,6 +104,12 @@
         },
 
         watch: {
+            activeTab: {
+                flush: "post",
+                handler() {
+                    this.$refs.settingsContent.scrollTop = 0
+                },
+            },
             keyBindings(newKeyBindings) {
                 this.updateSettings()
             }
@@ -220,7 +226,7 @@
                         />
                     </ul>
                 </nav>
-                <div class="settings-content">
+                <div class="settings-content" ref="settingsContent">
                     <TabContent tab="general" :activeTab="activeTab">
                         <div class="row" v-if="!isWebApp">
                             <div class="entry">
