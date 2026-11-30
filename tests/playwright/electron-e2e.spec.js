@@ -289,12 +289,27 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             expect(focusInfo.inside, `Focus escaped dialog to ${focusInfo.tag}.${focusInfo.cls}`).toBe(true)
         }
 
-        // Add Keybinding command suggestions listbox stays inside the modal dialog
+        // Add Keybinding command suggestions listbox stays inside the modal dialog and pane bounds
         await page.locator(".settings .sidebar li.tab-keyboard-bindings button[role='tab']").click()
         await page.locator(".settings .add-keybinding").click()
-        await page.locator(".add-key-binding-dialog .command-field input").click()
-        await page.keyboard.type("language")
-        await expect(page.locator(".overlay .settings .dialog .p-autocomplete-list")).toBeVisible()
+        await page.locator(".add-key-binding-dialog .command-field .p-autocomplete-dropdown").click()
+        const suggestionList = page.locator(".overlay .settings .dialog .p-autocomplete-list")
+        await expect(suggestionList).toBeVisible()
+        const bounds = await page.evaluate(() => {
+            const pane = document.querySelector(".settings .settings-content")
+            const overlay = document.querySelector(".overlay .settings .dialog .p-autocomplete-overlay")
+            return {
+                paneBottom: pane?.getBoundingClientRect().bottom ?? 0,
+                overlayBottom: overlay?.getBoundingClientRect().bottom ?? Infinity,
+            }
+        })
+        expect(bounds.overlayBottom).toBeLessThanOrEqual(bounds.paneBottom)
+        await page.keyboard.press("PageDown")
+        await expect(suggestionList).toBeVisible()
+        const lastOption = page.locator(".overlay .settings .dialog .p-autocomplete-option").last()
+        await expect(lastOption).toBeVisible()
+        await lastOption.click()
+        await expect(page.locator(".add-key-binding-dialog .command-field input")).toHaveValue("selectDocEnd")
         await page.keyboard.press("Escape")
         await expect(page.locator(".add-key-binding-dialog")).toHaveCount(0)
 
