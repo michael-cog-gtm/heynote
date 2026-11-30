@@ -169,7 +169,7 @@ test("confirming deletion of a stale draft shows its conflict again", async ({ p
     await item.locator(".show-actions").click()
     await item.getByRole("button", { name: "Delete", exact: true }).click()
     await item.getByRole("button", { name: "Really Delete?" }).click()
-    await expect(conflict).toContainText('"work.txt" because it changed in another tab')
+    await expect(conflict).toContainText("\"work.txt\" because it changed in another tab")
     await expect(visibleEditor(secondPage)).toContainText("unsaved")
     expect(await storedBuffer(page, "work.txt")).toBe(latestWork)
 })
@@ -245,7 +245,7 @@ test("an occupied destination shows a conflict and refreshes the library", async
     await page.evaluate(() => window._heynote_editor.notesStore.saveNewBuffer("planned.txt", "Someone else's note", "\n∞∞∞text\nKeep this note"))
     await name.fill("Planned")
     await name.press("Enter")
-    await expect(secondPage.locator(".error-messages")).toContainText('"planned.txt" because a note already exists')
+    await expect(secondPage.locator(".error-messages")).toContainText("\"planned.txt\" because a note already exists")
     await expect(secondPage.locator(".buffer-tree .buffer", { hasText: "Someone else's note" })).toBeVisible()
     expect(await storedBuffer(page, "work.txt")).toBe(workBefore)
     expect(await storedBuffer(page, "planned.txt")).toContain("Keep this note")
@@ -264,7 +264,7 @@ for (const [step, storageKey, hasExistingDirectory = true] of [
             await page.evaluate(() => window.heynote.buffer.createDirectory("existing"))
         }
         const directoriesBefore = await page.evaluate(() => localStorage.getItem("heynote-library-directories"))
-        expect(directoriesBefore).toBe(hasExistingDirectory ? '["existing"]' : null)
+        expect(directoriesBefore).toBe(hasExistingDirectory ? "[\"existing\"]" : null)
         const scratchBefore = await storedBuffer(page, "scratch.txt")
         const error = await page.evaluate(async failedKey => {
             const setItem = Storage.prototype.setItem
