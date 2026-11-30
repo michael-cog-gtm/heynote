@@ -259,21 +259,17 @@ export const useEditorCacheStore = defineStore("editorCache", {
         async saveForWindowClose(keepWindow) {
             const contents = []
             for (const [path, editor] of Object.entries(toRaw(this.cache))) {
+                editor.cancelPendingSave()
                 if (!keepWindow && !window.heynote.platform.isWebApp) {
                     editor.saveOnUnload = false
                 }
                 if (!editor.contentLoaded || editor.view.state.readOnly) {
                     continue
                 }
-                const diskContent = editor.diskContent
-                if (keepWindow) {
-                    const savedNote = NoteFormat.load(diskContent)
-                    if (editor.view.state.doc.eq(editor.view.state.toText(savedNote.content)) &&
-                        editor.note.metadata.name === savedNote.metadata.name) {
-                        continue
-                    }
+                const content = editor.getContentForWindowClose(keepWindow)
+                if (content !== undefined) {
+                    contents.push([path, content, editor.diskContent])
                 }
-                contents.push([path, editor.getContent(), diskContent])
             }
 
             const savedPaths = await window.heynote.buffer.saveForWindowClose(contents)

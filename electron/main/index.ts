@@ -540,23 +540,21 @@ ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
     if (!library) {
         return
     }
-    const keepWindow = shouldKeepWindowOnClose()
-    if (!keepWindow) {
-        library.stopWatcher()
-    }
     const savedPaths = []
     for (const [path, content, diskContent] of contents) {
-        if (await library.saveForWindowClose(path, content, diskContent)) {
-            savedPaths.push(path)
+        try {
+            if (await library.saveForWindowClose(path, content, diskContent)) {
+                savedPaths.push(path)
+            }
+        } catch (error) {
+            console.error("Could not save a note while closing the window:", error)
         }
     }
     if (shouldKeepWindowOnClose()) {
         win?.hide()
         return savedPaths
     } else {
-        if (keepWindow) {
-            library.stopWatcher()
-        }
+        library.stopWatcher()
         library.contentSaved = true
         app.quit()
     }

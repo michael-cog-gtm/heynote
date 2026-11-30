@@ -7,9 +7,12 @@ import { FileLibrary } from '../../electron/main/file-library'
 
 import { HeynotePage } from "./test-utils.js"
 import { parseImagesFromString } from "../../src/editor/image/image-parsing.js"
+import { AUTO_SAVE_INTERVAL } from "../../src/common/constants.js"
+import { NoteFormat } from "../../src/common/note-format.js"
 
 const macOnlyTest = process.platform === "darwin" ? test : test.skip
 const windowsAndLinuxTest = ["win32", "linux"].includes(process.platform) ? test : test.skip
+const unixOnlyTest = ["darwin", "linux"].includes(process.platform) ? test : test.skip
 
 
 async function ensureElectronBuild() {
@@ -232,11 +235,9 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         const fullPath = path.join(userDataDir, "notes", notePath)
         await fs.mkdir(path.dirname(fullPath), { recursive: true })
         await fs.writeFile(fullPath, content)
-        await page.evaluate(async (notePath) => {
-            window._heynote_editor.notesStore.openBuffer(notePath)
-            await window._heynote_editor.contentLoadedPromise.catch(() => {})
-        }, notePath)
-        expect(await page.evaluate(() => window._heynote_editor.path)).toBe(notePath)
+        await page.evaluate((notePath) => window._heynote_editor.notesStore.openBuffer(notePath), notePath)
+        await expect.poll(() => page.evaluate(() => window._heynote_editor.path)).toBe(notePath)
+        await page.evaluate(() => window._heynote_editor.contentLoadedPromise.catch(() => {}))
         return fullPath
     }
 
@@ -257,6 +258,8 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         }))).toEqual({ windowVisible: false, dockVisible: true })
         expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
         expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
+        await fs.appendFile(scratchPath, " Watched while hidden")
+        await expect.poll(() => heynotePage.getContent()).toContain("Watched while hidden")
 
         await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
         await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => (
@@ -278,6 +281,46 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         ])
         electronApp = null
         expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
+    })
+
+    macOnlyTest("persists cursor and folds on close without flushing a conflicting autosave", async () => {
+        const content = "\n∞∞∞text\nFirst line\nSecond line\nThird line"
+        const unfoldedNote = new NoteFormat()
+        unfoldedNote.content = content
+        unfoldedNote.cursors = { ranges: [{ anchor: 15, head: 15 }], main: 0 }
+        const unfoldedContent = unfoldedNote.serialize()
+        const foldedPath = await cacheNote("folded.txt", unfoldedContent)
+        await heynotePage.executeCommand("toggleBlockFold")
+        await expect(page.locator(".cm-foldPlaceholder")).toBeVisible()
+        expect(await heynotePage.getCursorPosition()).toBe(15)
+        const cursorPath = await cacheNote("cursor.txt", content)
+        await heynotePage.setCursorPosition(15)
+        expect(await fs.readFile(foldedPath, "utf8")).toBe(unfoldedContent)
+        expect(await fs.readFile(cursorPath, "utf8")).toBe(content)
+
+        const syncedPath = await cacheNote("folder/synced.txt", content)
+        await page.clock.install()
+        await page.evaluate(() => {
+            const editor = window._heynote_editor
+            editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " local edit" } })
+        })
+        const syncedContent = "\n∞∞∞text\nEdited elsewhere"
+        await fs.writeFile(syncedPath, syncedContent)
+
+        await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+        await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => (
+            BrowserWindow.getAllWindows()[0]?.isVisible()
+        ))).toBe(false)
+        await page.clock.runFor(AUTO_SAVE_INTERVAL + 1)
+        await page.evaluate(() => window.heynote.buffer.exists("folder/synced.txt"))
+
+        const folded = NoteFormat.load(await fs.readFile(foldedPath, "utf8"))
+        expect(folded.content).toBe(content)
+        expect(folded.foldedRanges).toHaveLength(1)
+        const cursor = NoteFormat.load(await fs.readFile(cursorPath, "utf8"))
+        expect(cursor.content).toBe(content)
+        expect(cursor.cursors.ranges).toEqual([{ anchor: 15, head: 15 }])
+        expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
     })
 
     test("quit preserves external edits and deletions to cached notes", async () => {
@@ -309,5 +352,27 @@ test.describe('electron app', { tag: "@e2e" }, () => {
 
         expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved with an unreadable note")
         expect(await fs.readFile(invalidPath, "utf8")).toBe(invalidContent)
+    })
+
+    unixOnlyTest("a close-time write error does not stop quit or other saves", async () => {
+        const originalContent = "\n∞∞∞text\nOriginal text"
+        const blockedPath = await cacheNote("folder/blocked.txt", originalContent)
+        await page.evaluate(async () => {
+            const editor = window._heynote_editor
+            await editor.setContent(editor.getContent() + " unsaveable edit")
+        })
+        await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
+        const scratchPath = await setUnsavedScratchContent("Saved despite a filesystem error")
+        const blockedDir = path.dirname(blockedPath)
+        await fs.chmod(blockedDir, 0o555)
+
+        try {
+            await electronApp.close()
+            electronApp = null
+        } finally {
+            await fs.chmod(blockedDir, 0o755)
+        }
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved despite a filesystem error")
+        expect(await fs.readFile(blockedPath, "utf8")).toBe(originalContent)
     })
 })

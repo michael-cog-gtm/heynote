@@ -378,11 +378,11 @@ export class NoteBuffer {
         if (!this.exists()) {
             return
         }
-        this._lastKnownContent = content
         const saveResult = await this.library.jetpack.write(this.fullPath, content, {
             atomic: true,
             mode: '600',
         })
+        this._lastKnownContent = content
         return saveResult
     }
 
