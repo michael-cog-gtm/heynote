@@ -4,6 +4,7 @@ import {
     SAVE_TABS_STATE,
     LOAD_TABS_STATE,
     WINDOW_CLOSE_EVENT,
+    SCRATCH_FILE_NAME,
     DEFAULT_LEFT_PANEL_WIDTH,
     LIBRARY_SEARCH_CANCEL,
     LIBRARY_SEARCH_DONE,
@@ -15,11 +16,14 @@ import { generateClientId, TEST_CLIENT_ID } from "@/src/common/client-id";
 import { CURRENCY_RATES_URL, getCurrencyFetchOptions } from "@/src/common/currency-request";
 import { normalizeLibrarySearchMatch } from "@/src/common/library-search-match";
 import { isLibrarySearchQueryLongEnough } from "@/src/common/library-search-query.js";
+import { useErrorStore } from "@/src/stores/error-store"
 import { NoteFormat } from "../src/common/note-format";
 
 const NOTE_KEY_PREFIX = "heynote-library__"
 const DIRECTORY_LIST_KEY = "heynote-library-directories"
 const CLIENT_ID_KEY = "clientId"
+const loadedBuffers = new Map()
+const reportedConflicts = new Set()
 
 const mediaMatch = window.matchMedia('(prefers-color-scheme: dark)')
 let themeCallback = null
@@ -142,6 +146,53 @@ function noteKey(path) {
     return NOTE_KEY_PREFIX + path
 }
 
+function reportBufferConflict(path, repeat = false) {
+    if (repeat || !reportedConflicts.has(path)) {
+        const errors = useErrorStore()
+        const message = `Couldn't save "${path}" because it changed in another tab. Copy any unsaved edits before reloading this tab.`
+        if (!errors.errors.includes(message)) {
+            errors.addError(message)
+        }
+        reportedConflicts.add(path)
+    }
+    return false
+}
+
+function matchesLoadedBuffer(path, storedContent) {
+    return storedContent === (loadedBuffers.get(path) ?? null) || reportBufferConflict(path)
+}
+
+function destinationAvailable(path) {
+    if (localStorage.getItem(noteKey(path)) !== null) {
+        useErrorStore().addError(`Couldn't save to "${path}" because a note already exists there.`)
+        return false
+    }
+    return true
+}
+
+function writeBuffer(path, content) {
+    localStorage.setItem(noteKey(path), content)
+    loadedBuffers.set(path, content)
+    reportedConflicts.delete(path)
+}
+
+function withoutViewState(content) {
+    const note = NoteFormat.load(content)
+    const { cursors, foldedRanges, formatVersion, ...metadata } = note.metadata
+    return JSON.stringify(metadata) + note.content
+}
+
+function saveBuffer(path, content, previousEditorContent) {
+    if (localStorage.getItem(noteKey(path)) !== (loadedBuffers.get(path) ?? null)) {
+        if (previousEditorContent !== undefined && withoutViewState(content) === withoutViewState(previousEditorContent)) {
+            return null
+        }
+        return reportBufferConflict(path)
+    }
+    writeBuffer(path, content)
+    return true
+}
+
 function getStoredDirectories() {
     try {
         return JSON.parse(localStorage.getItem(DIRECTORY_LIST_KEY) || "[]")
@@ -152,6 +203,12 @@ function getStoredDirectories() {
 
 function setStoredDirectories(directories) {
     localStorage.setItem(DIRECTORY_LIST_KEY, JSON.stringify([...new Set(directories)].sort()))
+}
+
+function createStoredDirectory(path) {
+    if (path) {
+        setStoredDirectories([...getStoredDirectories(), path])
+    }
 }
 
 function getDirectoriesFromNotes() {
@@ -234,12 +291,45 @@ const Heynote = {
         async load(path) {
             //console.log("loading", path)
             const content = localStorage.getItem(noteKey(path))
+            loadedBuffers.set(path, content)
+            reportedConflicts.delete(path)
             return content === null ? '{"formatVersion":"1.0.0","name":"Scratch"}\n∞∞∞text-a;created=' + (new Date()).toISOString() + '\n' : content
         },
 
-        async save(path, content) {
-            //console.log("saving", path, content)
-            localStorage.setItem(noteKey(path), content)
+        save: saveBuffer,
+
+        showSaveConflict(path) {
+            reportBufferConflict(path, true)
+        },
+
+        archiveScratch(path, content, initialScratchContent) {
+            if (!matchesLoadedBuffer(SCRATCH_FILE_NAME, localStorage.getItem(noteKey(SCRATCH_FILE_NAME)))) {
+                return false
+            }
+            if (!destinationAvailable(path)) {
+                return false
+            }
+            const archiveKey = noteKey(path)
+            const directory = path.slice(0, Math.max(0, path.lastIndexOf("/")))
+            const previousDirectories = localStorage.getItem(DIRECTORY_LIST_KEY)
+            let wroteDirectory = false
+            localStorage.setItem(archiveKey, content)
+            try {
+                createStoredDirectory(directory)
+                wroteDirectory = Boolean(directory)
+                writeBuffer(SCRATCH_FILE_NAME, initialScratchContent)
+            } catch (error) {
+                localStorage.removeItem(archiveKey)
+                if (wroteDirectory) {
+                    if (previousDirectories === null) {
+                        localStorage.removeItem(DIRECTORY_LIST_KEY)
+                    } else {
+                        localStorage.setItem(DIRECTORY_LIST_KEY, previousDirectories)
+                    }
+                }
+                throw error
+            }
+            return true
         },
 
         async create(path, content) {
@@ -247,12 +337,7 @@ const Heynote = {
         },
 
         async createDirectory(path) {
-            if (!path) {
-                return
-            }
-            const dirs = getStoredDirectories()
-            dirs.push(path)
-            setStoredDirectories(dirs)
+            createStoredDirectory(path)
         },
 
         async delete(path) {
@@ -278,16 +363,19 @@ const Heynote = {
             return true
         },
 
-        async move(path, newPath) {
-            const content = localStorage.getItem(noteKey(path))
-            localStorage.setItem(noteKey(newPath), content)
-            localStorage.removeItem(noteKey(path))
-        },
-
-        async saveAndQuit(contents) {
-            for (const [path, content] of contents) {
-                localStorage.setItem(noteKey(path), content)
+        async move(path, newPath, content) {
+            const storedContent = localStorage.getItem(noteKey(path))
+            if (storedContent === null) {
+                return reportBufferConflict(path)
             }
+            if (loadedBuffers.has(path) && !matchesLoadedBuffer(path, storedContent)) {
+                return false
+            }
+            if (!destinationAvailable(newPath)) {
+                return false
+            }
+            localStorage.setItem(noteKey(newPath), content ?? storedContent)
+            localStorage.removeItem(noteKey(path))
         },
 
         async exists(path) {
@@ -318,7 +406,8 @@ const Heynote = {
         },
 
         async close(path) {
-            
+            loadedBuffers.delete(path)
+            reportedConflicts.delete(path)
         },
 
         _onChangeCallbacks: {},
@@ -484,6 +573,6 @@ function searchLocalLibrary(options) {
     ipcRenderer.send(LIBRARY_SEARCH_DONE, { searchId: options.searchId })
 }
 
-window.addEventListener("beforeunload", () => ipcRenderer.send(WINDOW_CLOSE_EVENT))
+window.addEventListener("beforeunload", (event) => ipcRenderer.send(WINDOW_CLOSE_EVENT, event))
 
 export { Heynote, ipcRenderer}
