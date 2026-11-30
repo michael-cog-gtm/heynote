@@ -228,10 +228,32 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         test.describe("saved bounds at the lower-right corner", () => {
             test.use({ positionInitialWindowAtLowerRight: true })
 
-            test("restores the enlarged window fully inside the primary display's work area", async () => {
+            test("restores the enlarged window fully inside the primary display's work area", async ({}, testInfo) => {
                 await expect(page.locator(".status-block.settings")).toBeVisible()
                 const width = 680
                 const height = 480
+                await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) =>
+                    BrowserWindow.getAllWindows()[0].getSize()
+                ), { timeout: 5000 }).toEqual([width, height])
+
+                const usesWayland = await electronApp.evaluate(({ app }) => {
+                    if (process.platform !== "linux") {
+                        return false
+                    }
+                    const ozonePlatform = app.commandLine.getSwitchValue("ozone-platform")
+                    if (ozonePlatform && ozonePlatform !== "auto") {
+                        return ozonePlatform === "wayland"
+                    }
+                    return process.env.XDG_SESSION_TYPE === "wayland"
+                })
+                if (usesWayland) {
+                    testInfo.annotations.push({
+                        type: "note",
+                        description: "Absolute window coordinates are not reliable on native Wayland.",
+                    })
+                    return
+                }
+
                 const workArea = await electronApp.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
                 const x = workArea.x + workArea.width - width
                 const y = workArea.y + workArea.height - height
@@ -240,7 +262,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
                 expect(y).toBeGreaterThanOrEqual(workArea.y)
                 await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) =>
                     BrowserWindow.getAllWindows()[0].getBounds()
-                )).toEqual({ x, y, width, height })
+                ), { timeout: 5000 }).toEqual({ x, y, width, height })
             })
         })
 
