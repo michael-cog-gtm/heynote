@@ -31,6 +31,8 @@ Available for Mac, Windows, and Linux.
 
 ## Default Key Bindings<a id="default-key-bindings"></a>
 
+Reset zoom with **⌘ + 0** on Mac or **Ctrl + 0** on Windows and Linux. The desktop app handles this shortcut in the View menu; in the web app, zoom is controlled by your browser.
+
 <!-- keyboard_shortcuts -->
 
 **On Mac**
