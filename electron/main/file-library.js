@@ -273,7 +273,11 @@ export class FileLibrary {
                 for (const [path, buffer] of Object.entries(this.files)) {
                     if (changedPath === buffer.fullPath ||
                         (directoryChanged && buffer.fullPath.startsWith(changedPath + sep))) {
-                        await this.notifyIfChanged(path, buffer)
+                        try {
+                            await this.notifyIfChanged(path, buffer)
+                        } catch (error) {
+                            console.error("Failed to reload watched note", error)
+                        }
                     }
                 }
             })
