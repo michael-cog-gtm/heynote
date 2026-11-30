@@ -55,10 +55,16 @@
             })
 
             window.heynote.mainProcess.on(MOVE_BLOCK_EVENT, (path) => {
+                if (this.showSettings) {
+                    return
+                }
                 this.openMoveToBufferSelector()
             })
 
             window.heynote.mainProcess.on(CHANGE_BUFFER_EVENT, () => {
+                if (this.showSettings) {
+                    return
+                }
                 this.openBufferSelector()
             })
 
@@ -289,7 +295,7 @@
         class="container" 
         :class="{'tab-bar-visible':showTabBar, 'left-panel-visible': showLeftPanel}"
     >   
-        <div class="main-container">
+        <div class="main-container" :inert="showSettings">
             <LeftPanel v-if="showLeftPanel" />
             <div class="editor-container">
                 <TabBar v-if="showTabBar" />
@@ -307,6 +313,7 @@
         <StatusBar 
             :autoUpdate="settings.autoUpdate"
             :allowBetaVersions="settings.allowBetaVersions"
+            :inert="showSettings"
             @openBufferSelector="openBufferSelector"
             @openLanguageSelector="openLanguageSelector"
             @formatCurrentBlock="formatCurrentBlock"

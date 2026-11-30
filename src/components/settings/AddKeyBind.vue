@@ -16,6 +16,7 @@
                 key: "",
                 command: "",
                 commandSuggestions: [],
+                dropdownScrollHeight: "160px",
             }
         },
         computed: {
@@ -50,6 +51,7 @@
             },
 
             onCommandSearch(event) {
+                this.updateDropdownScrollHeight()
                 if (event.query === "") {
                     this.commandSuggestions = [...this.commands]
                 } else {
@@ -73,6 +75,17 @@
                     key: this.key,
                     command: this.command.name,
                 })
+            },
+
+            updateDropdownScrollHeight() {
+                const input = this.$refs.autocomplete?.$el?.querySelector("input")
+                const pane = this.$el?.closest(".settings-content")
+                if (!input || !pane) {
+                    return
+                }
+                const available = Math.floor(pane.getBoundingClientRect().bottom - input.getBoundingClientRect().bottom - 24)
+                const clamped = Math.max(80, Math.min(180, available))
+                this.dropdownScrollHeight = `${clamped}px`
             },
 
             focusCommandSelector() {
@@ -100,6 +113,8 @@
                     <div class="field command-field">
                         <label>Command</label>
                         <AutoComplete
+                            appendTo="self"
+                            :scrollHeight="dropdownScrollHeight"
                             dropdown
                             forceSelection
                             v-model="command"
@@ -108,6 +123,7 @@
                             optionLabel="key"
                             :delay="0"
                             @complete="onCommandSearch"
+                            @before-show="updateDropdownScrollHeight"
                             ref="autocomplete"
                             emptySearchMessage="No commands found"
                             class="command-autocomplete"

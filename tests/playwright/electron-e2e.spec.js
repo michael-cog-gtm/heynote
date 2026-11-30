@@ -210,4 +210,126 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             return types.some((type) => type.startsWith("image/"))
         }).toBe(true)
     })
+
+    test("settings categories are keyboard reachable and Tab stays trapped in dialog", async () => {
+        await expect.poll(async () => (await heynotePage.getBlocks()).length).toBeGreaterThan(0)
+
+        await page.locator("css=.status-block.settings").click()
+        const dialog = page.locator("css=.overlay .settings .dialog")
+        await expect(dialog).toBeVisible()
+
+        const generalTab = page.locator(".settings .sidebar li.tab-general button[role='tab']")
+        const editingTab = page.locator(".settings .sidebar li.tab-editing button[role='tab']")
+        const appearanceTab = page.locator(".settings .sidebar li.tab-appearance button[role='tab']")
+        const closeButton = page.locator(".settings .bottom-bar .close")
+
+        await expect(generalTab).toBeFocused()
+
+        // Reach Editing with Tab + Enter
+        await page.keyboard.press("Tab")
+        await expect(editingTab).toBeFocused()
+        await page.keyboard.press("Enter")
+        await expect(page.locator(".settings .tab-content.tab-editing")).toBeVisible()
+
+        // Reach Appearance with ArrowDown
+        await page.keyboard.press("ArrowDown")
+        await expect(appearanceTab).toBeFocused()
+        await expect(page.locator(".settings .tab-content.tab-appearance")).toBeVisible()
+
+        // Shift+Tab wraps from first tab to Close, and Tab wraps back from Close to first tab
+        await page.keyboard.press("Home")
+        await expect(generalTab).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(closeButton).toBeFocused()
+        await page.keyboard.press("Tab")
+        await expect(generalTab).toBeFocused()
+
+        // Native Switch Buffer shortcut does not open BufferSelector or steal focus behind Settings
+        await electronApp.evaluate(({ BrowserWindow }) => {
+            BrowserWindow.getAllWindows()[0]?.webContents.send("change-buffer")
+        })
+        await expect(page.locator(".note-selector")).toHaveCount(0)
+        await expect(generalTab).toBeFocused()
+
+        // Overflowing custom buffer path stays in natural Tab order between Select Directory and Close
+        const customPathCheckbox = page.getByLabel("Use custom location for the buffer files")
+        await customPathCheckbox.click()
+        await page.evaluate(() => {
+            const pathEl = document.querySelector(".settings .buffer-location .path")
+            if (pathEl) {
+                pathEl.style.display = "block"
+                pathEl.textContent = "/very/long/custom/buffer/directory/path/".repeat(8)
+            }
+        })
+        const selectDirButton = page.getByRole("button", { name: "Select Directory" })
+        const pathSpan = page.locator(".settings .buffer-location .path")
+        await selectDirButton.focus()
+        await page.keyboard.press("Tab")
+        await expect(pathSpan).toBeFocused()
+        await page.keyboard.press("Tab")
+        await expect(closeButton).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(pathSpan).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(selectDirButton).toBeFocused()
+        await customPathCheckbox.click()
+
+        // Full Tab cycle stays inside the dialog (never escapes to background controls)
+        for (let i = 0; i < 40; i += 1) {
+            await page.keyboard.press("Tab")
+            const focusInfo = await page.evaluate(() => {
+                const dlg = document.querySelector(".overlay .settings .dialog")
+                const active = document.activeElement
+                return {
+                    inside: !!dlg && dlg.contains(active),
+                    tag: active?.tagName,
+                    cls: active?.className,
+                }
+            })
+            expect(focusInfo.inside, `Focus escaped dialog to ${focusInfo.tag}.${focusInfo.cls}`).toBe(true)
+        }
+
+        // Add Keybinding command suggestions listbox stays inside the modal dialog and pane bounds
+        await page.locator(".settings .sidebar li.tab-keyboard-bindings button[role='tab']").click()
+        await page.locator(".settings .add-keybinding").click()
+        await page.locator(".add-key-binding-dialog .command-field .p-autocomplete-dropdown").click()
+        const suggestionList = page.locator(".overlay .settings .dialog .p-autocomplete-list")
+        await expect(suggestionList).toBeVisible()
+        const bounds = await page.evaluate(() => {
+            const pane = document.querySelector(".settings .settings-content")
+            const overlay = document.querySelector(".overlay .settings .dialog .p-autocomplete-overlay")
+            return {
+                paneBottom: pane?.getBoundingClientRect().bottom ?? 0,
+                overlayBottom: overlay?.getBoundingClientRect().bottom ?? Infinity,
+            }
+        })
+        expect(bounds.overlayBottom).toBeLessThanOrEqual(bounds.paneBottom)
+        await page.keyboard.press("PageDown")
+        await expect(suggestionList).toBeVisible()
+        const scrollState = await page.evaluate(() => {
+            const pane = document.querySelector(".settings .settings-content")
+            const listContainer = document.querySelector(".overlay .settings .dialog .p-autocomplete-list-container")
+            const options = document.querySelectorAll(".overlay .settings .dialog .p-autocomplete-option")
+            const last = options[options.length - 1]
+            const listRect = listContainer?.getBoundingClientRect()
+            const lastRect = last?.getBoundingClientRect()
+            return {
+                paneScrollTop: pane?.scrollTop ?? -1,
+                listScrollTop: listContainer?.scrollTop ?? 0,
+                lastInView: !!listRect && !!lastRect && lastRect.top >= listRect.top - 1 && lastRect.bottom <= listRect.bottom + 1,
+            }
+        })
+        expect(scrollState.paneScrollTop).toBe(0)
+        expect(scrollState.listScrollTop).toBeGreaterThan(0)
+        expect(scrollState.lastInView).toBe(true)
+        const lastOption = page.locator(".overlay .settings .dialog .p-autocomplete-option").last()
+        await lastOption.click()
+        await expect(page.locator(".add-key-binding-dialog .command-field input")).toHaveValue("selectDocEnd")
+        await page.keyboard.press("Escape")
+        await expect(page.locator(".add-key-binding-dialog")).toHaveCount(0)
+
+        // Escape closes Settings
+        await page.keyboard.press("Escape")
+        await expect(dialog).not.toBeVisible()
+    })
 })
