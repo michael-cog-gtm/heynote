@@ -149,6 +149,27 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(bufferContent.endsWith("Hello World!")).toBeTruthy()
     })
 
+    test('saves a just-closed tab when quitting', async () => {
+        await page.locator(".add-tab").click()
+        await page.locator(".note-selector .new-note").click()
+        await page.locator('.new-buffer input[placeholder="Name"]').fill("Quit Note")
+        await page.locator('.new-buffer button[type="submit"]').click()
+
+        const noteTab = page.locator(".tab-item.active").filter({ hasText: "Quit Note" })
+        const editor = page.locator('.cm-content[contenteditable="true"]:visible')
+        await noteTab.hover()
+        await editor.click()
+        await page.keyboard.insertText("Save this edit on quit")
+        await noteTab.locator(".close").click()
+
+        const exited = new Promise(resolve => electronApp.process().once("exit", resolve))
+        await electronApp.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+        expect(await exited).toBe(0)
+
+        const saved = await fs.readFile(path.join(userDataDir, "notes", "quit-note.txt"), "utf8")
+        expect(saved).toContain("Save this edit on quit")
+    })
+
     test('pastes image data, stores it, and copy button writes image to clipboard', async () => {
         await expect.poll(async () => (await heynotePage.getBlocks()).length).toBeGreaterThan(0)
 
