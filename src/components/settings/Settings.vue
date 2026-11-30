@@ -156,6 +156,7 @@
                 if (event.defaultPrevented) {
                     return
                 }
+                const dialog = this.$refs.dialog
                 const focusable = this.getFocusableElements()
                 if (focusable.length === 0) {
                     event.preventDefault()
@@ -163,18 +164,40 @@
                 }
                 const first = focusable[0]
                 const last = focusable[focusable.length - 1]
-                const activeIndex = focusable.indexOf(document.activeElement)
+                const active = document.activeElement
+                const activeIndex = focusable.indexOf(active)
+
+                if (activeIndex === -1) {
+                    const isInsideDialog = !!dialog && active !== dialog && dialog.contains(active)
+                    if (isInsideDialog) {
+                        if (event.shiftKey) {
+                            if (first.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_PRECEDING) {
+                                event.preventDefault()
+                                last.focus()
+                            }
+                        } else if (last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING) {
+                            event.preventDefault()
+                            first.focus()
+                        }
+                        return
+                    }
+                    event.preventDefault()
+                    if (event.shiftKey) {
+                        last.focus()
+                    } else {
+                        first.focus()
+                    }
+                    return
+                }
 
                 if (event.shiftKey) {
-                    if (activeIndex <= 0) {
+                    if (activeIndex === 0) {
                         event.preventDefault()
                         last.focus()
                     }
-                } else {
-                    if (activeIndex === -1 || activeIndex >= focusable.length - 1) {
-                        event.preventDefault()
-                        first.focus()
-                    }
+                } else if (activeIndex === focusable.length - 1) {
+                    event.preventDefault()
+                    first.focus()
                 }
             },
 

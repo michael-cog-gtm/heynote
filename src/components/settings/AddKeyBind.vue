@@ -100,6 +100,7 @@
                     <div class="field command-field">
                         <label>Command</label>
                         <AutoComplete
+                            appendTo="self"
                             dropdown
                             forceSelection
                             v-model="command"

@@ -211,7 +211,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         }).toBe(true)
     })
 
-    test('settings categories are keyboard reachable and Tab stays trapped in dialog', async () => {
+    test("settings categories are keyboard reachable and Tab stays trapped in dialog", async () => {
         await expect.poll(async () => (await heynotePage.getBlocks()).length).toBeGreaterThan(0)
 
         await page.locator("css=.status-block.settings").click()
@@ -244,6 +244,36 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         await page.keyboard.press("Tab")
         await expect(generalTab).toBeFocused()
 
+        // Native Switch Buffer shortcut does not open BufferSelector or steal focus behind Settings
+        await electronApp.evaluate(({ BrowserWindow }) => {
+            BrowserWindow.getAllWindows()[0]?.webContents.send("change-buffer")
+        })
+        await expect(page.locator(".note-selector")).toHaveCount(0)
+        await expect(generalTab).toBeFocused()
+
+        // Overflowing custom buffer path stays in natural Tab order between Select Directory and Close
+        const customPathCheckbox = page.getByLabel("Use custom location for the buffer files")
+        await customPathCheckbox.click()
+        await page.evaluate(() => {
+            const pathEl = document.querySelector(".settings .buffer-location .path")
+            if (pathEl) {
+                pathEl.style.display = "block"
+                pathEl.textContent = "/very/long/custom/buffer/directory/path/".repeat(8)
+            }
+        })
+        const selectDirButton = page.getByRole("button", { name: "Select Directory" })
+        const pathSpan = page.locator(".settings .buffer-location .path")
+        await selectDirButton.focus()
+        await page.keyboard.press("Tab")
+        await expect(pathSpan).toBeFocused()
+        await page.keyboard.press("Tab")
+        await expect(closeButton).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(pathSpan).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(selectDirButton).toBeFocused()
+        await customPathCheckbox.click()
+
         // Full Tab cycle stays inside the dialog (never escapes to background controls)
         for (let i = 0; i < 40; i += 1) {
             await page.keyboard.press("Tab")
@@ -258,6 +288,15 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             })
             expect(focusInfo.inside, `Focus escaped dialog to ${focusInfo.tag}.${focusInfo.cls}`).toBe(true)
         }
+
+        // Add Keybinding command suggestions listbox stays inside the modal dialog
+        await page.locator(".settings .sidebar li.tab-keyboard-bindings button[role='tab']").click()
+        await page.locator(".settings .add-keybinding").click()
+        await page.locator(".add-key-binding-dialog .command-field input").click()
+        await page.keyboard.type("language")
+        await expect(page.locator(".overlay .settings .dialog .p-autocomplete-list")).toBeVisible()
+        await page.keyboard.press("Escape")
+        await expect(page.locator(".add-key-binding-dialog")).toHaveCount(0)
 
         // Escape closes Settings
         await page.keyboard.press("Escape")

@@ -55,10 +55,16 @@
             })
 
             window.heynote.mainProcess.on(MOVE_BLOCK_EVENT, (path) => {
+                if (this.showSettings) {
+                    return
+                }
                 this.openMoveToBufferSelector()
             })
 
             window.heynote.mainProcess.on(CHANGE_BUFFER_EVENT, () => {
+                if (this.showSettings) {
+                    return
+                }
                 this.openBufferSelector()
             })
 
