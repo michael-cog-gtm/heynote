@@ -141,6 +141,10 @@ test.describe("buffer tree folder e2e", { tag: "@e2e" }, () => {
         const editor = page.locator(".cm-content:visible")
         await expect(editor).toContainText("Original content")
 
+        await editor.press("End")
+        await editor.press("!")
+        await expect.poll(() => fs.readFile(notePath, "utf8")).toContain("Original content!")
+
         await fs.writeFile(notePath, noteHeader + "Edited outside Heynote")
         await expect(editor).toContainText("Edited outside Heynote")
     })
