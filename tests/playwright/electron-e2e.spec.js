@@ -149,7 +149,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(bufferContent.endsWith("Hello World!")).toBeTruthy()
     })
 
-    test('does not switch tabs when pressing the zoom reset shortcut', async () => {
+    test("does not switch tabs when pressing the zoom reset shortcut", async () => {
         const editor = page.locator(".cm-content:visible")
         await editor.click()
         await page.keyboard.press(heynotePage.agnosticKey("Mod+N"))
