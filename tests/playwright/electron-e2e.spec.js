@@ -149,6 +149,22 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(bufferContent.endsWith("Hello World!")).toBeTruthy()
     })
 
+    test('does not switch tabs when pressing the zoom reset shortcut', async () => {
+        const editor = page.locator(".cm-content:visible")
+        await editor.click()
+        await page.keyboard.press(heynotePage.agnosticKey("Mod+N"))
+        await page.locator(".new-buffer input[placeholder='Name']").fill("Second buffer")
+        await page.locator(".new-buffer button[type='submit']").click()
+        const scratchTab = page.locator(".tab-item").filter({ hasText: "Scratch" })
+        await expect(page.locator(".tab-item.active")).toHaveText("Second buffer")
+        await scratchTab.click()
+        await editor.click()
+
+        await page.keyboard.press(heynotePage.agnosticKey("Mod+0"))
+
+        await expect(scratchTab).toHaveClass(/\bactive\b/)
+    })
+
     test('pastes image data, stores it, and copy button writes image to clipboard', async () => {
         await expect.poll(async () => (await heynotePage.getBlocks()).length).toBeGreaterThan(0)
 

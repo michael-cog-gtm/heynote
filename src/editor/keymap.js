@@ -136,7 +136,6 @@ export const DEFAULT_KEYMAP = [
     cmd("Mod-7", "switchToTab7"),
     cmd("Mod-8", "switchToTab8"),
     cmd("Mod-9", "switchToTab9"),
-    cmd("Mod-0", "switchToLastTab"),
 
     // sidebar
     cmd("Mod-Shift-s", "toggleLeftPanel"),
