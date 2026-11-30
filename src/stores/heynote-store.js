@@ -362,9 +362,12 @@ export const useHeynoteStore = defineStore("heynote", {
                 throw new Error(`Note already exists: ${path}`)
             }
 
-            const archiveDirectory = path.split(window.heynote.buffer.pathSeparator).slice(0, -1).join(window.heynote.buffer.pathSeparator)
-            if (archiveDirectory) {
-                await window.heynote.buffer.createDirectory(archiveDirectory)
+            const isWebApp = window.heynote.platform.isWebApp
+            if (!isWebApp) {
+                const archiveDirectory = path.split(window.heynote.buffer.pathSeparator).slice(0, -1).join(window.heynote.buffer.pathSeparator)
+                if (archiveDirectory) {
+                    await window.heynote.buffer.createDirectory(archiveDirectory)
+                }
             }
 
             const editorCacheStore = useEditorCacheStore()
@@ -373,23 +376,26 @@ export const useHeynoteStore = defineStore("heynote", {
             let archivedNote
             if (scratchEditor) {
                 await scratchEditor.contentLoadedPromise
-                if (await scratchEditor.save() === false) {
-                    return false
+                if (!isWebApp) {
+                    await scratchEditor.save()
                 }
                 archivedNote = NoteFormat.load(scratchEditor.getContent())
             } else {
                 archivedNote = NoteFormat.load(await window.heynote.buffer.load(SCRATCH_FILE_NAME))
             }
             archivedNote.metadata.name = name
-            await window.heynote.buffer.create(path, archivedNote.serialize())
-
             const initialScratchContent = getInitialContent(
                 getPlatformIdFromHeynotePlatform(window.heynote.platform),
                 window.heynote.isDev,
             )
 
-            if (await window.heynote.buffer.save(SCRATCH_FILE_NAME, initialScratchContent) === false) {
-                return false
+            if (isWebApp) {
+                if (!window.heynote.buffer.archiveScratch(path, archivedNote.serialize(), initialScratchContent)) {
+                    return false
+                }
+            } else {
+                await window.heynote.buffer.create(path, archivedNote.serialize())
+                await window.heynote.buffer.save(SCRATCH_FILE_NAME, initialScratchContent)
             }
 
             if (scratchEditor) {
@@ -423,24 +429,35 @@ export const useHeynoteStore = defineStore("heynote", {
         },
 
         async updateBufferMetadata(path, name, newPath) {
-            const editorCacheStore = useEditorCacheStore()
-
             if (this.currentEditor.path !== path) {
                 throw new Error(`Can't update note (${path}) since it's not the active one (${this.currentEditor.path})`)
             }
-            //console.log("currentEditor", this.currentEditor)
-            toRaw(this.currentEditor).setName(name)
-            if (await toRaw(this.currentEditor).save() === false) {
-                return
-            }
-            if (newPath && path !== newPath) {
-                await this.moveBuffer(path, newPath)
-                return
+            const editor = toRaw(this.currentEditor)
+            const moving = newPath && path !== newPath
+            if (window.heynote.platform.isWebApp) {
+                await editor.contentLoadedPromise
+                const note = NoteFormat.load(editor.getContent())
+                note.metadata.name = name
+                const content = note.serialize()
+                if (moving) {
+                    return await this.moveBuffer(path, newPath, content)
+                }
+                if (window.heynote.buffer.save(path, content) === false) {
+                    return false
+                }
+                editor.setName(name)
+                editor.diskContent = content
+            } else {
+                editor.setName(name)
+                await editor.save()
+                if (moving) {
+                    return await this.moveBuffer(path, newPath)
+                }
             }
             await this.updateBuffers()
         },
 
-        async moveBuffer(path, newPath) {
+        async moveBuffer(path, newPath, content) {
             if (!newPath || path === newPath) {
                 return
             }
@@ -450,10 +467,19 @@ export const useHeynoteStore = defineStore("heynote", {
 
             const editorCacheStore = useEditorCacheStore()
             const sourceEditor = toRaw(editorCacheStore.cache[path])
+            const isWebApp = window.heynote.platform.isWebApp
 
-            // Flush unsaved in-memory state before the underlying file move.
-            if (sourceEditor && await sourceEditor.save() === false) {
-                return
+            if (isWebApp) {
+                if (sourceEditor) {
+                    await sourceEditor.contentLoadedPromise
+                    content ??= sourceEditor.getContent()
+                }
+                if (await window.heynote.buffer.move(path, newPath, content) === false) {
+                    return false
+                }
+                editorCacheStore.freeEditor(path, false)
+            } else if (sourceEditor) {
+                await sourceEditor.save()
             }
 
             const wasCurrentBuffer = this.currentBufferPath === path
@@ -469,7 +495,9 @@ export const useHeynoteStore = defineStore("heynote", {
                 editorCacheStore.freeEditor(path)
             }
 
-            await window.heynote.buffer.move(path, newPath)
+            if (!isWebApp) {
+                await window.heynote.buffer.move(path, newPath)
+            }
 
             if (wasCurrentBuffer) {
                 this.closeTab(path)

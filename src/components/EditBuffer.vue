@@ -132,7 +132,7 @@
                 }
             },
 
-            submit() {
+            async submit() {
                 let slug = filenameSlug(this.name)
                 if (slug === "") {
                     this.errors.name = true
@@ -155,7 +155,9 @@
                     return
                 }
                 console.log("Update note", path)
-                this.updateBufferMetadata(this.currentBufferPath, this.name, path)
+                if (await this.updateBufferMetadata(this.currentBufferPath, this.name, path) === false) {
+                    return
+                }
                 this.$emit("close")
                 //this.$emit("create", this.$refs.input.value)
             },
