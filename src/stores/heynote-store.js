@@ -514,6 +514,7 @@ export const useHeynoteStore = defineStore("heynote", {
             }
             const editorCacheStore = useEditorCacheStore()
             if (editorCacheStore.freeEditor(path) === false) {
+                window.heynote.buffer.showSaveConflict(path)
                 return
             }
             this.recentBufferPaths = this.recentBufferPaths.filter((p) => p !== path)

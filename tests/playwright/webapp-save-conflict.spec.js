@@ -148,6 +148,32 @@ test("closing a note with a rejected draft leaves it open", async ({ page, conte
     expect(await storedBuffer(page, "work.txt")).toBe(latestWork)
 })
 
+test("confirming deletion of a stale draft shows its conflict again", async ({ page, context }) => {
+    const { secondPage } = await openWithSharedNotes(page, context)
+    await openWorkNote(page)
+    await openWorkNote(secondPage)
+    await visibleEditor(page).pressSequentially(" newer")
+    await page.evaluate(() => window._heynote_editor.save())
+    const latestWork = await storedBuffer(page, "work.txt")
+    await visibleEditor(secondPage).pressSequentially(" unsaved")
+    const conflict = secondPage.locator(".error-messages")
+    await expect(conflict).toContainText("changed in another tab")
+    await conflict.getByRole("button", { name: "Close" }).click()
+    await expect(conflict).toHaveCount(0)
+
+    await secondPage.evaluate(() => window._heynote_editor.notesStore.openBufferSelector())
+    const item = secondPage.locator(".note-selector .item").filter({
+        has: secondPage.getByText("Work", { exact: true }),
+    })
+    await item.hover()
+    await item.locator(".show-actions").click()
+    await item.getByRole("button", { name: "Delete", exact: true }).click()
+    await item.getByRole("button", { name: "Really Delete?" }).click()
+    await expect(conflict).toContainText('"work.txt" because it changed in another tab')
+    await expect(visibleEditor(secondPage)).toContainText("unsaved")
+    expect(await storedBuffer(page, "work.txt")).toBe(latestWork)
+})
+
 test("a block move into a stale cached note leaves both notes unchanged", async ({ page, context }) => {
     const { secondPage } = await openWithSharedNotes(page, context)
     await openWorkNote(page)
@@ -225,28 +251,40 @@ test("an occupied destination shows a conflict and refreshes the library", async
     expect(await storedBuffer(page, "planned.txt")).toContain("Keep this note")
 })
 
-test("Scratch is not reset if archive folder metadata fails to save", async ({ page }) => {
-    const app = new HeynotePage(page)
-    await app.goto()
-    await app.setContent("\n∞∞∞text\nKeep Scratch")
-    const scratchBefore = await storedBuffer(page, "scratch.txt")
-    const error = await page.evaluate(async () => {
-        const setItem = Storage.prototype.setItem
-        Storage.prototype.setItem = function (key, value) {
-            if (key === "heynote-library-directories") {
-                throw new DOMException("Folder metadata is over quota", "QuotaExceededError")
+for (const [step, storageKey] of [
+    ["archive folder metadata", "heynote-library-directories"],
+    ["the Scratch reset", "heynote-library__scratch.txt"],
+]) {
+    test(`a failed save of ${step} rolls back the archive and allows a retry`, async ({ page }) => {
+        const app = new HeynotePage(page)
+        await app.goto()
+        await app.setContent("\n∞∞∞text\nKeep Scratch")
+        await page.evaluate(() => window.heynote.buffer.createDirectory("existing"))
+        const scratchBefore = await storedBuffer(page, "scratch.txt")
+        const error = await page.evaluate(async failedKey => {
+            const setItem = Storage.prototype.setItem
+            Storage.prototype.setItem = function (key, value) {
+                if (key === failedKey) {
+                    throw new DOMException("Storage is over quota", "QuotaExceededError")
+                }
+                return setItem.call(this, key, value)
             }
-            return setItem.call(this, key, value)
-        }
-        try {
-            await window._heynote_editor.notesStore.archiveScratchBuffer("archive/saved.txt", "Saved")
-        } catch (failure) {
-            return failure.name
-        } finally {
-            Storage.prototype.setItem = setItem
-        }
+            try {
+                await window._heynote_editor.notesStore.archiveScratchBuffer("archive/saved.txt", "Saved")
+            } catch (failure) {
+                return failure.name
+            } finally {
+                Storage.prototype.setItem = setItem
+            }
+        }, storageKey)
+        expect(error).toBe("QuotaExceededError")
+        expect(await storedBuffer(page, "archive/saved.txt")).toBeNull()
+        expect(await page.evaluate(() => window.heynote.buffer.getDirectoryList())).toEqual(["existing"])
+        expect(await storedBuffer(page, "scratch.txt")).toBe(scratchBefore)
+        await expect(visibleEditor(page)).toContainText("Keep Scratch")
+
+        await page.evaluate(() => window._heynote_editor.notesStore.archiveScratchBuffer("archive/saved.txt", "Saved"))
+        expect(await storedBuffer(page, "archive/saved.txt")).toContain("Keep Scratch")
+        expect(await storedBuffer(page, "scratch.txt")).toContain("Welcome to Heynote!")
     })
-    expect(error).toBe("QuotaExceededError")
-    expect(await storedBuffer(page, "scratch.txt")).toBe(scratchBefore)
-    await expect(visibleEditor(page)).toContainText("Keep Scratch")
-})
+}

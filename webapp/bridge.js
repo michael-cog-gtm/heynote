@@ -146,9 +146,13 @@ function noteKey(path) {
     return NOTE_KEY_PREFIX + path
 }
 
-function reportBufferConflict(path) {
-    if (!reportedConflicts.has(path)) {
-        useErrorStore().addError(`Couldn't save "${path}" because it changed in another tab. Copy any unsaved edits before reloading this tab.`)
+function reportBufferConflict(path, repeat = false) {
+    if (repeat || !reportedConflicts.has(path)) {
+        const errors = useErrorStore()
+        const message = `Couldn't save "${path}" because it changed in another tab. Copy any unsaved edits before reloading this tab.`
+        if (!errors.errors.includes(message)) {
+            errors.addError(message)
+        }
         reportedConflicts.add(path)
     }
     return false
@@ -294,6 +298,10 @@ const Heynote = {
 
         save: saveBuffer,
 
+        showSaveConflict(path) {
+            reportBufferConflict(path, true)
+        },
+
         archiveScratch(path, content, initialScratchContent) {
             if (!matchesLoadedBuffer(SCRATCH_FILE_NAME, localStorage.getItem(noteKey(SCRATCH_FILE_NAME)))) {
                 return false
@@ -301,9 +309,26 @@ const Heynote = {
             if (!destinationAvailable(path)) {
                 return false
             }
-            localStorage.setItem(noteKey(path), content)
-            createStoredDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))))
-            writeBuffer(SCRATCH_FILE_NAME, initialScratchContent)
+            const archiveKey = noteKey(path)
+            const directory = path.slice(0, Math.max(0, path.lastIndexOf("/")))
+            const previousDirectories = localStorage.getItem(DIRECTORY_LIST_KEY)
+            let wroteDirectory = false
+            localStorage.setItem(archiveKey, content)
+            try {
+                createStoredDirectory(directory)
+                wroteDirectory = Boolean(directory)
+                writeBuffer(SCRATCH_FILE_NAME, initialScratchContent)
+            } catch (error) {
+                localStorage.removeItem(archiveKey)
+                if (wroteDirectory) {
+                    if (previousDirectories === null) {
+                        localStorage.removeItem(DIRECTORY_LIST_KEY)
+                    } else {
+                        localStorage.setItem(DIRECTORY_LIST_KEY, previousDirectories)
+                    }
+                }
+                throw error
+            }
             return true
         },
 
