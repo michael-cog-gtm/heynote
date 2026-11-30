@@ -8,9 +8,6 @@ import { FileLibrary } from '../../electron/main/file-library'
 import { HeynotePage } from "./test-utils.js"
 import { parseImagesFromString } from "../../src/editor/image/image-parsing.js"
 
-const test = base.extend({
-    initialWindowConfig: [undefined, { option: true }],
-})
 
 async function ensureElectronBuild() {
     const mainPath = path.join(process.cwd(), 'dist-electron', 'main', 'index.js')
@@ -68,6 +65,10 @@ async function removeDirWithRetry(dirPath, retries = 10) {
     }
 }
 
+
+const test = base.extend({
+    initialWindowConfig: [undefined, { option: true }],
+})
 
 test.describe('electron app', { tag: "@e2e" }, () => {
     test.describe.configure({ mode: 'serial' });
