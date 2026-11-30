@@ -1,6 +1,7 @@
 import { toRaw, watch } from 'vue';
 import { defineStore } from "pinia"
 import { NoteFormat } from "../common/note-format"
+import { WINDOW_VISIBILITY_STATE } from "../common/constants"
 
 import { useSettingsStore } from './settings-store'
 import { useErrorStore } from './error-store'
@@ -21,6 +22,7 @@ export const useEditorCacheStore = defineStore("editorCache", {
         themeWatchHandler: null,
         containerElement: null,
         cleanupTimer: null,
+        windowVisible: false,
     }),
 
     actions: {
@@ -101,7 +103,7 @@ export const useEditorCacheStore = defineStore("editorCache", {
 
         freeStaleEditors() {
             const { isMac, isWebApp } = window.heynote.platform
-            if (isMac && !isWebApp && document.hidden) {
+            if (isMac && !isWebApp && !this.windowVisible) {
                 return
             }
             let pathsToFree = []
@@ -151,8 +153,16 @@ export const useEditorCacheStore = defineStore("editorCache", {
             })
         },
 
+        setWindowVisibility(event, visible) {
+            this.windowVisible = visible
+        },
+
         setUp(containerElement) {
             this.containerElement = containerElement
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp) {
+                window.heynote.mainProcess.on(WINDOW_VISIBILITY_STATE, this.setWindowVisibility)
+            }
             const settingsStore = useSettingsStore()
             this.watchHandler = watch(() => settingsStore.settings, (newSettings, oldSettings) => {
                 //console.log("Settings changed (watch)", newSettings, oldSettings)
@@ -218,6 +228,11 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         tearDown() {
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp) {
+                window.heynote.mainProcess.off(WINDOW_VISIBILITY_STATE, this.setWindowVisibility)
+                this.windowVisible = false
+            }
             if (this.watchHandler) {
                 this.watchHandler()
             }

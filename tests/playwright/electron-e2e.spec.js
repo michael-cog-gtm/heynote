@@ -431,22 +431,28 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             cache.accessTimes[notePath] = 0
         }, notePath)
 
+        const windowVisible = () => page.evaluate(() => (
+            window._heynote_editor.notesStore._p._s.get("editorCache").windowVisible
+        ))
+        await expect.poll(windowVisible).toBe(true)
         await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
-        await expect.poll(() => page.evaluate(() => document.hidden)).toBe(true)
-        await page.evaluate(() => window.__editorToEvict.view.dispatch({ selection: { anchor: 15 } }))
-        const syncedContent = "\n∞∞∞text\nExternal edit"
-        await fs.writeFile(syncedPath, syncedContent)
         const tryEviction = () => page.evaluate((notePath) => {
             const cache = window._heynote_editor.notesStore._p._s.get("editorCache")
             cache.freeStaleEditors()
             return Boolean(cache.cache[notePath])
         }, notePath)
-        expect(await tryEviction()).toBe(true)
-        expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
-
-        await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
+        try {
+            await expect.poll(windowVisible).toBe(false)
+            await page.evaluate(() => window.__editorToEvict.view.dispatch({ selection: { anchor: 15 } }))
+            const syncedContent = "\n∞∞∞text\nExternal edit"
+            await fs.writeFile(syncedPath, syncedContent)
+            expect(await tryEviction()).toBe(true)
+            expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
+        } finally {
+            await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
+        }
         await expect.poll(() => page.evaluate(() => window.__editorToEvict.getContent())).toContain("External edit")
-        await expect.poll(() => page.evaluate(() => document.hidden)).toBe(false)
+        await expect.poll(windowVisible).toBe(true)
         expect(await tryEviction()).toBe(false)
     })
 
