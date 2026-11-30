@@ -4,7 +4,7 @@
     import { mapActions, mapState, mapWritableState, mapStores } from 'pinia'
     import { useHeynoteStore } from "../stores/heynote-store.js"
     import { useEditorCacheStore } from "../stores/editor-cache"
-    import { REDO_EVENT, WINDOW_CLOSE_EVENT, DELETE_BLOCK_EVENT, UNDO_EVENT, SELECT_ALL_EVENT } from '@/src/common/constants';
+    import { REDO_EVENT, WINDOW_CLOSE_EVENT, WINDOW_CLOSE_READY, DELETE_BLOCK_EVENT, UNDO_EVENT, SELECT_ALL_EVENT } from '@/src/common/constants';
 
 
     export default {
@@ -37,6 +37,9 @@
                 this.editorCacheStore.saveForWindowClose(keepWindow)
             }
             window.heynote.mainProcess.on(WINDOW_CLOSE_EVENT, this.onWindowClose)
+            if (!window.heynote.platform.isWebApp) {
+                window.heynote.mainProcess.invoke(WINDOW_CLOSE_READY, true)
+            }
 
             this.onUndo = () => {
                 if (this.editor) {
@@ -100,6 +103,9 @@
 
         beforeUnmount() {
             window.heynote.mainProcess.off(WINDOW_CLOSE_EVENT, this.onWindowClose)
+            if (!window.heynote.platform.isWebApp) {
+                window.heynote.mainProcess.invoke(WINDOW_CLOSE_READY, false)
+            }
             window.heynote.mainProcess.off(UNDO_EVENT, this.onUndo)
             window.heynote.mainProcess.off(REDO_EVENT, this.onRedo)
             window.heynote.mainProcess.off(DELETE_BLOCK_EVENT, this.onDeleteBlock)

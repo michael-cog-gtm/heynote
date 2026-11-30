@@ -3,6 +3,7 @@ export const AUTO_SAVE_INTERVAL = 2000
 export const DEFAULT_LEFT_PANEL_WIDTH = 210
 
 export const WINDOW_CLOSE_EVENT = "window-close"
+export const WINDOW_CLOSE_READY = "window-close-ready"
 export const WINDOW_FULLSCREEN_STATE = "window-fullscreen-state"
 export const WINDOW_FOCUS_STATE = "window-focus-state"
 export const FOCUS_EDITOR_EVENT = "focus-editor"

@@ -34,6 +34,17 @@ format(x) = _format(x, {notation:"exponential"})
     await expect(page.locator("css=.heynote-math-result").last()).toHaveText("4.2e+1")
 })
 
+test("math string results display markup literally", async ({ page }) => {
+    const result = "<b>Text &amp; notation</b>"
+    await heynotePage.setContent(`
+∞∞∞math
+${JSON.stringify(result)}
+`)
+    const widget = page.locator(".heynote-math-result .inner")
+    await expect(widget).toHaveText(result)
+    await expect(widget.locator("*")).toHaveCount(0)
+})
+
 test("previous result in prev variable", async ({ page }) => {
     await heynotePage.setContent(`
 ∞∞∞math

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import fs from "fs"
 
 import { 
-    WINDOW_CLOSE_EVENT, WINDOW_FULLSCREEN_STATE, WINDOW_FOCUS_STATE, FOCUS_EDITOR_EVENT, SETTINGS_CHANGE_EVENT,
+    WINDOW_CLOSE_EVENT, WINDOW_CLOSE_READY, WINDOW_FULLSCREEN_STATE, WINDOW_FOCUS_STATE, FOCUS_EDITOR_EVENT, SETTINGS_CHANGE_EVENT,
     TITLE_BAR_BG_LIGHT, TITLE_BAR_BG_LIGHT_BLURRED, TITLE_BAR_BG_DARK, TITLE_BAR_BG_DARK_BLURRED,
     SCRATCH_FILE_NAME, SAVE_TABS_STATE, LOAD_TABS_STATE, CONTEXT_MENU_CLOSED, GET_SYSTEM_LOCALE,
     LIBRARY_SEARCH_START, LIBRARY_SEARCH_CANCEL, LIBRARY_SEARCH_MATCH, LIBRARY_SEARCH_DONE, LIBRARY_SEARCH_ERROR,
@@ -81,7 +81,7 @@ if (isBetaVersion) {
 }
 
 let forceQuit = false
-let windowClosePending = false
+let windowClose = { ready: false, pending: false }
 export function setForceQuit() {
     forceQuit = true
 }
@@ -221,6 +221,17 @@ async function createWindow() {
         } : {})
     }, windowBounds))
 
+    const resetWindowClose = () => {
+        windowClose = { ready: false, pending: false }
+    }
+    resetWindowClose()
+    win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) {
+            resetWindowClose()
+        }
+    })
+    win.webContents.on("render-process-gone", resetWindowClose)
+
     win.on("maximize", () => {
         currentWindowIsMaximized = true
     })
@@ -252,10 +263,10 @@ async function createWindow() {
             visibleOnQuit: win.isVisible(),
         })
 
-        if (!!fileLibrary && !fileLibrary.contentSaved) {
+        if (fileLibrary && !fileLibrary.contentSaved && windowClose.ready) {
             event.preventDefault()
-            if (!windowClosePending) {
-                windowClosePending = true
+            if (!windowClose.pending) {
+                windowClose.pending = true
                 win?.webContents.send(WINDOW_CLOSE_EVENT, shouldKeepWindowOnClose())
             }
         } else if (shouldKeepWindowOnClose()) {
@@ -539,17 +550,26 @@ app.on('activate', () => {
     }
 })
 
+ipcMain.handle(WINDOW_CLOSE_READY, (event, ready: boolean) => {
+    if (win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) {
+        windowClose.ready = ready
+    }
+})
+
 ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
     const library = fileLibrary
     const window = BrowserWindow.fromWebContents(event.sender)
-    if (!library || !window) {
-        windowClosePending = false
+    const closeRequest = windowClose
+    if (!library || !window || window !== win || event.senderFrame !== window.webContents.mainFrame || !closeRequest.pending) {
         return
     }
     try {
         const savedPaths = []
         const failedPaths = []
         for (const [path, content, diskContent] of contents) {
+            if (closeRequest !== windowClose) {
+                return
+            }
             try {
                 if (await library.saveForWindowClose(path, content, diskContent)) {
                     savedPaths.push(path)
@@ -558,6 +578,9 @@ ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
                 console.error("Could not save a note while closing the window:", error)
                 failedPaths.push(path)
             }
+        }
+        if (closeRequest !== windowClose) {
+            return
         }
         const keepWindow = shouldKeepWindowOnClose()
         if (failedPaths.length) {
@@ -576,6 +599,9 @@ ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
                 defaultId: 0,
                 cancelId: 0,
             })
+            if (closeRequest !== windowClose) {
+                return
+            }
             if (response !== 1) {
                 forceQuit = false
                 showWindow()
@@ -591,7 +617,7 @@ ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
         library.contentSaved = true
         app.quit()
     } finally {
-        windowClosePending = false
+        closeRequest.pending = false
     }
 })
 
