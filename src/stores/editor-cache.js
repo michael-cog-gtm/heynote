@@ -100,6 +100,10 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         freeStaleEditors() {
+            const { isMac, isWebApp } = window.heynote.platform
+            if (isMac && !isWebApp && document.hidden) {
+                return
+            }
             let pathsToFree = []
             for (let i=0; i<this.lru.length-NUM_EDITOR_INSTANCES; i++) {
                 let path = this.lru[i]

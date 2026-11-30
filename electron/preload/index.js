@@ -80,8 +80,8 @@ contextBridge.exposeInMainWorld("heynote", {
             return await ipcRenderer.invoke("buffer:load", path)
         },
 
-        async save(path, content, diskContent) {
-            return await ipcRenderer.invoke("buffer:save", path, content, diskContent)
+        async save(path, content) {
+            return await ipcRenderer.invoke("buffer:save", path, content)
         },
 
         async delete(path) {

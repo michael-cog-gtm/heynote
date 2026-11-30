@@ -182,7 +182,19 @@ describe("FileLibrary", () => {
         expect(fs.readFileSync(path.join(tmpDir, "target.txt"), "utf8")).toBe("original")
     })
 
-    it.skipIf(process.platform === "win32")("does not follow a symlink at the atomic staging path", async () => {
+    it("saves without overwriting or deleting an abandoned legacy staging file", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        const abandoned = path.join(tmpDir, "note.txt.__new__")
+        fs.writeFileSync(abandoned, "abandoned data")
+        await expect(library.save("note.txt", "local edit")).resolves.toBe(true)
+        expect(fs.readFileSync(abandoned, "utf8")).toBe("abandoned data")
+        expect(fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")).toBe("local edit")
+    })
+
+    it.skipIf(process.platform === "win32")("does not follow a symlink at the legacy atomic staging path", async () => {
         const { FileLibrary } = await loadFileLibrary()
         library = new FileLibrary(tmpDir, {})
         await library.create("note.txt", "original")
@@ -191,10 +203,25 @@ describe("FileLibrary", () => {
         fs.writeFileSync(target, "untouched")
         fs.symlinkSync(target, path.join(tmpDir, "note.txt.__new__"))
 
-        await expect(library.save("note.txt", "local edit")).rejects.toMatchObject({ code: "EEXIST" })
-        await expect(library.saveForWindowClose("note.txt", "local edit", original))
-            .rejects.toMatchObject({ code: "EEXIST" })
+        await expect(library.saveForWindowClose("note.txt", "local edit", original)).resolves.toBe(true)
         expect(fs.readFileSync(target, "utf8")).toBe("untouched")
+        expect(fs.lstatSync(path.join(tmpDir, "note.txt.__new__")).isSymbolicLink()).toBe(true)
+    })
+
+    it.each(["writeFileSync", "renameSync"])("cleans up owned staging after %s fails", async (operation) => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        const files = fs.readdirSync(tmpDir).sort()
+        const failure = new Error("staging failed")
+        const stub = vi.spyOn(fs, operation).mockImplementationOnce(() => { throw failure })
+
+        await expect(library.save("note.txt", "local edit")).rejects.toThrow(failure)
+        stub.mockRestore()
+        expect(fs.readdirSync(tmpDir).sort()).toEqual(files)
+        expect(fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")).toBe("original")
+        await expect(library.save("note.txt", "local edit")).resolves.toBe(true)
     })
 
     it("never publishes a stale refresh after autosave replaces the note", async () => {

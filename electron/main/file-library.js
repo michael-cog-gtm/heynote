@@ -1,4 +1,5 @@
 import fs from "fs"
+import { randomUUID } from "node:crypto"
 import os from "node:os"
 import { join, basename, dirname, relative, isAbsolute, sep } from "path"
 
@@ -37,6 +38,20 @@ function requireRegularNote(stats, path) {
 function sameNoteVersion(a, b) {
     return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
         a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+}
+
+function writeExclusive(path, content) {
+    const fd = fs.openSync(path, "wx", 0o600)
+    try {
+        try {
+            fs.writeFileSync(fd, content)
+        } finally {
+            fs.closeSync(fd)
+        }
+    } catch (error) {
+        fs.unlinkSync(path)
+        throw error
+    }
 }
 
 async function readNoteMetadata(filePath) {
@@ -98,12 +113,11 @@ export class FileLibrary {
         return await this.files[path].load()
     }
 
-    async save(path, content, diskContent) {
+    async save(path, content) {
         if (!this.files[path]) {
             throw new Error(`File not loaded: ${path}`)
         }
-        const buffer = this.files[path]
-        return diskContent === undefined ? buffer.save(content) : await buffer.saveIfUnchanged(content, diskContent)
+        return this.files[path].save(content)
     }
 
     async saveForWindowClose(path, content, diskContent) {
@@ -457,12 +471,12 @@ export class NoteBuffer {
     }
 
     write(path, content) {
-        const temporaryPath = path + ".__new__"
-        fs.writeFileSync(temporaryPath, content, { flag: "wx", mode: 0o600 })
+        const temporaryPath = join(dirname(path), `.heynote-${randomUUID()}.tmp`)
+        writeExclusive(temporaryPath, content)
         try {
             fs.renameSync(temporaryPath, path)
         } catch (error) {
-            fs.rmSync(temporaryPath, { force: true })
+            fs.unlinkSync(temporaryPath)
             throw error
         }
         this._lastKnownContent = content
@@ -481,8 +495,8 @@ export function setupFileLibraryEventHandlers() {
     });
 
 
-    ipcMain.handle('buffer:save', async (event, path, content, diskContent) => {
-        return await library.save(path, content, diskContent)
+    ipcMain.handle('buffer:save', async (event, path, content) => {
+        return await library.save(path, content)
     });
 
     ipcMain.handle('buffer:create', async (event, path, content) => {

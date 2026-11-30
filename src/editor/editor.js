@@ -176,7 +176,7 @@ export class HeynoteEditor {
         })
     }
 
-    async save(guarded = false) {
+    async save() {
         if (!this.contentLoaded) {
             return
         }
@@ -188,10 +188,7 @@ export class HeynoteEditor {
         const diskContent = this.diskContent
         this.diskContent = content
         try {
-            const saved = await window.heynote.buffer.save(this.path, content, guarded ? diskContent : undefined)
-            if (guarded && saved === false && this.diskContent === content) {
-                this.diskContent = diskContent
-            }
+            await window.heynote.buffer.save(this.path, content)
         } catch (error) {
             if (this.diskContent === content) {
                 this.diskContent = diskContent
@@ -517,7 +514,7 @@ export class HeynoteEditor {
             window.heynote.buffer.removeOnChangeCallback(this.path, this.onChange)
         }
         if (save) {
-            this.save(true).catch((error) => this.errorStore.addError(`Failed to save note: ${error.message}`))
+            this.save().catch((error) => this.errorStore.addError(`Failed to save note: ${error.message}`))
         }
         this.view.destroy()
         window.heynote.buffer.close(this.path)

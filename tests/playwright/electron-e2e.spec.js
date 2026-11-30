@@ -418,34 +418,36 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
     })
 
-    test("evicting an editor with stale text and a local cursor change preserves the synced edit", async () => {
+    macOnlyTest("pauses stale editor eviction while hidden and resumes it after showing", async () => {
         const notePath = "folder/synced.txt"
         const syncedPath = await cacheNote(notePath, "\n∞∞∞text\nOriginal text")
         await heynotePage.setCursorPosition(12)
-        await page.evaluate(() => {
-            window.__editorToEvict = window._heynote_editor
-            window._heynote_editor.notesStore.openBuffer("scratch.txt")
-        })
-        await expect.poll(() => page.evaluate(() => window._heynote_editor.path)).toBe("scratch.txt")
+        await page.evaluate(() => { window.__editorToEvict = window._heynote_editor })
+        for (let i = 0; i < 5; i++) {
+            await cacheNote(`other-${i}.txt`, "\n∞∞∞text\nOther note")
+        }
+        await page.evaluate((notePath) => {
+            const cache = window._heynote_editor.notesStore._p._s.get("editorCache")
+            cache.accessTimes[notePath] = 0
+        }, notePath)
 
+        await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+        await expect.poll(() => page.evaluate(() => document.hidden)).toBe(true)
+        await page.evaluate(() => window.__editorToEvict.view.dispatch({ selection: { anchor: 15 } }))
         const syncedContent = "\n∞∞∞text\nExternal edit"
         await fs.writeFile(syncedPath, syncedContent)
-        const staleContent = await page.evaluate(async (notePath) => {
-            const editor = window.__editorToEvict
-            const content = editor.getContent()
-            const save = editor.save.bind(editor)
-            let pending
-            editor.save = (...args) => (pending = save(...args))
-            editor.notesStore.closeTab(notePath)
-            if (!pending) {
-                throw new Error("Eviction did not attempt to save the note")
-            }
-            await pending
-            return content
+        const tryEviction = () => page.evaluate((notePath) => {
+            const cache = window._heynote_editor.notesStore._p._s.get("editorCache")
+            cache.freeStaleEditors()
+            return Boolean(cache.cache[notePath])
         }, notePath)
-        expect(NoteFormat.load(staleContent).content).toContain("Original text")
-        expect(NoteFormat.load(staleContent).cursors.ranges).toEqual([{ anchor: 12, head: 12 }])
+        expect(await tryEviction()).toBe(true)
         expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
+
+        await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
+        await expect.poll(() => page.evaluate(() => window.__editorToEvict.getContent())).toContain("External edit")
+        await expect.poll(() => page.evaluate(() => document.hidden)).toBe(false)
+        expect(await tryEviction()).toBe(false)
     })
 
     test("quit preserves external edits and deletions to cached notes", async () => {
@@ -505,8 +507,19 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
             const scratchPath = await setUnsavedScratchContent("Saved despite a filesystem error")
             const blockedPath = await cacheNote("folder/blocked.txt", originalContent)
-            const blockedTempFile = blockedPath + ".__new__"
-            await fs.mkdir(blockedTempFile)
+            const blockSave = async (blocked) => electronApp.evaluate((_, { blockedPath, blocked }) => {
+                const fs = process.getBuiltinModule("node:fs")
+                if (!process.originalRenameSync) {
+                    process.originalRenameSync = fs.renameSync
+                }
+                fs.renameSync = blocked ? (source, target) => {
+                    if (target === blockedPath) {
+                        throw new Error("Test denied the note rename")
+                    }
+                    return process.originalRenameSync(source, target)
+                } : process.originalRenameSync
+            }, { blockedPath: await fs.realpath(blockedPath), blocked })
+            await blockSave(true)
             const now = Date.now()
             await page.clock.install({ time: now })
             await page.clock.pauseAt(now + 60_000)
@@ -526,7 +539,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             await page.clock.runFor(32)
             await expect.poll(() => heynotePage.getContent()).toContain("Original text retryable edit")
             await page.clock.runFor(AUTO_SAVE_INTERVAL + 1)
-            await expect.poll(() => page.evaluate(() => window.__autosaveError)).toContain("blocked.txt.__new__")
+            await expect.poll(() => page.evaluate(() => window.__autosaveError)).toContain("Test denied the note rename")
             expect(await fs.readFile(blockedPath, "utf8")).toBe(originalContent)
 
             await electronApp.evaluate(() => { process.keepOpenOnSaveFailure = true })
@@ -549,7 +562,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             await expect.poll(() => heynotePage.getContent()).toContain("Watcher is still running")
             await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("folder/blocked.txt"))
             await expect.poll(() => heynotePage.getContent()).toContain("retryable edit")
-            await fs.rmdir(blockedTempFile)
+            await blockSave(false)
             await page.evaluate(() => {
                 const editor = window._heynote_editor
                 editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " autosave restored" } })
@@ -562,7 +575,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
                 const editor = window._heynote_editor
                 editor.view.dispatch({ changes: { from: editor.view.state.doc.length, insert: " save blocked again" } })
             })
-            await fs.mkdir(blockedTempFile)
+            await blockSave(true)
             if (hideOnClose) {
                 await startClose()
                 await expect.poll(windowVisible).toBe(false)
@@ -570,7 +583,7 @@ test.describe('electron app', { tag: "@e2e" }, () => {
                 await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
                 await expect.poll(windowVisible).toBe(true)
                 await expect.poll(() => heynotePage.getContent()).toContain("save blocked again")
-                await fs.rmdir(blockedTempFile)
+                await blockSave(false)
             } else {
                 await Promise.all([electronApp.waitForEvent("close"), startClose()])
                 electronApp = null
