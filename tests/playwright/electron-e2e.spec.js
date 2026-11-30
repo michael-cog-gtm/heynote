@@ -512,20 +512,25 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             const watchedPath = await cacheNote("watched.txt", originalContent)
             await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
             const scratchPath = await setUnsavedScratchContent("Saved despite a filesystem error")
-            const blockedPath = await cacheNote("folder/blocked.txt", originalContent)
-            const blockSave = async (blocked) => electronApp.evaluate((_, { blockedPath, blocked }) => {
+            const blockedNote = "folder/blocked.txt"
+            const blockedPath = await cacheNote(blockedNote, originalContent)
+            const blockSave = (blocked) => electronApp.evaluate((_, { blockedNote, blocked }) => {
                 const fs = process.getBuiltinModule("node:fs")
+                const { basename, dirname } = process.getBuiltinModule("node:path")
                 if (!process.originalRenameSync) {
                     process.originalRenameSync = fs.renameSync
                 }
                 fs.renameSync = blocked ? (source, target) => {
-                    if (target === blockedPath) {
+                    if (`${basename(dirname(target))}/${basename(target)}` === blockedNote) {
                         throw new Error("Test denied the note rename")
                     }
                     return process.originalRenameSync(source, target)
                 } : process.originalRenameSync
-            }, { blockedPath: await fs.realpath(blockedPath), blocked })
+            }, { blockedNote, blocked })
             await blockSave(true)
+            await expect(page.evaluate(({ blockedNote, originalContent }) => (
+                window.heynote.buffer.save(blockedNote, originalContent)
+            ), { blockedNote, originalContent })).rejects.toThrow("Test denied the note rename")
             const now = Date.now()
             await page.clock.install({ time: now })
             await page.clock.pauseAt(now + 60_000)
