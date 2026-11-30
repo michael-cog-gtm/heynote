@@ -87,6 +87,7 @@ export class HeynoteEditor {
         this.spellcheckCompartment = new Compartment
         this.setDefaultBlockLanguage(defaultBlockToken, defaultBlockAutoDetect)
         this.contentLoaded = false
+        this.saveOnUnload = true
         this.notesStore = useHeynoteStore()
         this.errorStore = useErrorStore()
         this.name = ""
@@ -146,7 +147,9 @@ export class HeynoteEditor {
 
         // make sure saveFunction is called when page is unloaded
         window.addEventListener("beforeunload", () => {
-            this.save()
+            if (this.saveOnUnload) {
+                this.save()
+            }
         })
 
         this.view = new EditorView({

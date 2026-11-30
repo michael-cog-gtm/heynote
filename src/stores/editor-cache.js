@@ -256,8 +256,36 @@ export const useEditorCacheStore = defineStore("editorCache", {
             //console.log("LRU", this.lru)
         },
 
-        getAllBufferContent() {
-            return Object.entries(this.cache).map(([path, editor]) => [path, editor.getContent()])
+        async saveForWindowClose(keepWindow) {
+            const contents = []
+            for (const [path, editor] of Object.entries(toRaw(this.cache))) {
+                if (!keepWindow && !window.heynote.platform.isWebApp) {
+                    editor.saveOnUnload = false
+                }
+                if (!editor.contentLoaded || editor.view.state.readOnly) {
+                    continue
+                }
+                const diskContent = editor.diskContent
+                if (keepWindow) {
+                    const savedNote = NoteFormat.load(diskContent)
+                    if (editor.view.state.doc.eq(editor.view.state.toText(savedNote.content)) &&
+                        editor.note.metadata.name === savedNote.metadata.name) {
+                        continue
+                    }
+                }
+                contents.push([path, editor.getContent(), diskContent])
+            }
+
+            const savedPaths = await window.heynote.buffer.saveForWindowClose(contents)
+            if (keepWindow && savedPaths) {
+                const saved = new Set(savedPaths)
+                for (const [path, content, diskContent] of contents) {
+                    const editor = toRaw(this.cache[path])
+                    if (saved.has(path) && editor?.diskContent === diskContent) {
+                        editor.diskContent = content
+                    }
+                }
+            }
         },
     },
 })

@@ -33,8 +33,8 @@
 
             this.loadBuffer(this.currentBufferPath)
 
-            this.onWindowClose = () => {
-                window.heynote.buffer.saveForWindowClose(this.editorCacheStore.getAllBufferContent())
+            this.onWindowClose = (event, keepWindow) => {
+                this.editorCacheStore.saveForWindowClose(keepWindow)
             }
             window.heynote.mainProcess.on(WINDOW_CLOSE_EVENT, this.onWindowClose)
 

@@ -8,8 +8,8 @@ import { FileLibrary } from '../../electron/main/file-library'
 import { HeynotePage } from "./test-utils.js"
 import { parseImagesFromString } from "../../src/editor/image/image-parsing.js"
 
-const macOnlyTest = process.platform === 'darwin' ? test : test.skip
-const windowsAndLinuxTest = ['win32', 'linux'].includes(process.platform) ? test : test.skip
+const macOnlyTest = process.platform === "darwin" ? test : test.skip
+const windowsAndLinuxTest = ["win32", "linux"].includes(process.platform) ? test : test.skip
 
 
 async function ensureElectronBuild() {
@@ -215,45 +215,99 @@ test.describe('electron app', { tag: "@e2e" }, () => {
     })
 
     async function setUnsavedScratchContent(suffix) {
-        await expect.poll(() => page.evaluate(() => window._heynote_editor?.contentLoaded)).toBe(true)
+        await expect.poll(() => page.evaluate(() => (
+            window._heynote_editor?.path === "scratch.txt" && window._heynote_editor.contentLoaded
+        ))).toBe(true)
         await page.evaluate((suffix) => {
             const editor = window._heynote_editor
             return editor.setContent(editor.getContent() + suffix)
         }, suffix)
-        const scratchPath = path.join(userDataDir, 'notes', 'scratch.txt')
-        expect(await fs.readFile(scratchPath, 'utf8')).not.toContain(suffix)
+        const scratchPath = path.join(userDataDir, "notes", "scratch.txt")
+        expect(await fs.readFile(scratchPath, "utf8")).not.toContain(suffix)
         return scratchPath
     }
 
-    macOnlyTest('saves and hides on close, reopens on activation, and still quits explicitly', async () => {
-        const scratchPath = await setUnsavedScratchContent('Saved by window close')
+    async function cacheNote(notePath, content) {
+        await expect.poll(() => page.evaluate(() => Boolean(window._heynote_editor))).toBe(true)
+        const fullPath = path.join(userDataDir, "notes", notePath)
+        await fs.mkdir(path.dirname(fullPath), { recursive: true })
+        await fs.writeFile(fullPath, content)
+        await page.evaluate(async (notePath) => {
+            window._heynote_editor.notesStore.openBuffer(notePath)
+            await window._heynote_editor.contentLoadedPromise.catch(() => {})
+        }, notePath)
+        expect(await page.evaluate(() => window._heynote_editor.path)).toBe(notePath)
+        return fullPath
+    }
+
+    macOnlyTest("saves and hides on close, reopens on activation, and still quits explicitly", async () => {
+        const configPath = path.join(userDataDir, "config.json")
+        const { settings } = JSON.parse(await fs.readFile(configPath, "utf8"))
+        await heynotePage.setSettings({ ...settings, showInMenu: true })
+        const syncedPath = await cacheNote("folder/synced.txt", "\n∞∞∞text\nOriginal text")
+        await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
+        const scratchPath = await setUnsavedScratchContent("Saved by window close")
+        const syncedContent = "\n∞∞∞text\nEdited elsewhere"
+        await fs.writeFile(syncedPath, syncedContent)
 
         await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
         await expect.poll(() => electronApp.evaluate(({ BrowserWindow, app }) => ({
             windowVisible: BrowserWindow.getAllWindows()[0]?.isVisible(),
             dockVisible: app.dock.isVisible(),
         }))).toEqual({ windowVisible: false, dockVisible: true })
-        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by window close')
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
+        expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
 
-        await electronApp.evaluate(({ app }) => app.emit('activate', {}, true))
+        await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
         await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => (
             BrowserWindow.getAllWindows()[0]?.isVisible()
         ))).toBe(true)
-        expect(await heynotePage.getContent()).toContain('Saved by window close')
+        expect(await heynotePage.getContent()).toContain("Saved by window close")
 
-        await setUnsavedScratchContent('Saved by explicit quit')
+        await setUnsavedScratchContent("Saved by explicit quit")
         await electronApp.close()
         electronApp = null
-        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by explicit quit')
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by explicit quit")
     })
 
-    windowsAndLinuxTest('saves and quits on window close without a tray icon', async () => {
-        const scratchPath = await setUnsavedScratchContent('Saved by window close')
+    windowsAndLinuxTest("saves and quits on window close without a tray icon", async () => {
+        const scratchPath = await setUnsavedScratchContent("Saved by window close")
         await Promise.all([
-            electronApp.waitForEvent('close'),
+            electronApp.waitForEvent("close"),
             electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()),
         ])
         electronApp = null
-        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by window close')
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
+    })
+
+    test("quit preserves external edits and deletions to cached notes", async () => {
+        const syncedPath = await cacheNote("folder/synced.txt", "\n∞∞∞text\nOriginal text")
+        const deletedPath = await cacheNote("folder/deleted.txt", "\n∞∞∞text\nOriginal text")
+        await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
+        const scratchPath = await setUnsavedScratchContent("Saved by explicit quit")
+        const syncedContent = "\n∞∞∞text\nEdited elsewhere"
+        await fs.writeFile(syncedPath, syncedContent)
+        await fs.unlink(deletedPath)
+
+        await electronApp.close()
+        electronApp = null
+
+        expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
+        await expect(fs.stat(deletedPath)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by explicit quit")
+    })
+
+    test("quit saves loaded notes even if another cached note failed to load", async () => {
+        const invalidContent = "not valid metadata\n∞∞∞text\nInvalid note"
+        const invalidPath = await cacheNote("invalid.txt", invalidContent)
+        expect(await page.evaluate(() => window._heynote_editor.contentLoaded)).toBe(false)
+        await page.evaluate(() => window._heynote_editor.notesStore.openBuffer("scratch.txt"))
+        const scratchPath = await setUnsavedScratchContent("Saved with an unreadable note")
+
+        await electronApp.close()
+        electronApp = null
+
+        expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved with an unreadable note")
+        expect(await fs.readFile(invalidPath, "utf8")).toBe(invalidContent)
     })
 })

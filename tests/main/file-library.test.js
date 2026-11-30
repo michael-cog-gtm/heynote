@@ -70,6 +70,23 @@ describe("FileLibrary", () => {
         expect(updated).toBe("updated")
     })
 
+    it("skips stale close saves and does not recreate deleted notes on autosave", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const notePath = path.join(tmpDir, "note.txt")
+
+        fs.writeFileSync(notePath, "external edit")
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
+        expect(fs.readFileSync(notePath, "utf8")).toBe("external edit")
+
+        fs.unlinkSync(notePath)
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
+        await library.save("note.txt", "local edit")
+        expect(fs.existsSync(notePath)).toBe(false)
+    })
+
     it("moves and deletes notes", async () => {
         const { FileLibrary } = await loadFileLibrary()
         library = new FileLibrary(tmpDir, {})

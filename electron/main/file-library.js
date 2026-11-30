@@ -90,6 +90,27 @@ export class FileLibrary {
         return await this.files[path].save(content)
     }
 
+    async saveForWindowClose(path, content, diskContent) {
+        const buffer = this.files[path]
+        if (!buffer) {
+            return false
+        }
+        let currentContent
+        try {
+            currentContent = this.jetpack.read(buffer.fullPath, "utf8")
+        } catch (error) {
+            if (["EACCES", "EPERM", "EISDIR", "ENOTDIR"].includes(error.code)) {
+                return false
+            }
+            throw error
+        }
+        if (currentContent === undefined || currentContent !== diskContent) {
+            return false
+        }
+        await buffer.save(content)
+        return true
+    }
+
     async create(path, content) {
         if (await this.exists(path)) {
             throw new Error(`File already exists: ${path}`)
@@ -354,6 +375,9 @@ export class NoteBuffer {
     }
 
     async save(content) {
+        if (!this.exists()) {
+            return
+        }
         this._lastKnownContent = content
         const saveResult = await this.library.jetpack.write(this.fullPath, content, {
             atomic: true,

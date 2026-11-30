@@ -253,7 +253,7 @@ async function createWindow() {
 
         if (!!fileLibrary && !fileLibrary.contentSaved) {
             event.preventDefault()
-            win?.webContents.send(WINDOW_CLOSE_EVENT)
+            win?.webContents.send(WINDOW_CLOSE_EVENT, shouldKeepWindowOnClose())
         } else if (shouldKeepWindowOnClose()) {
             event.preventDefault()
             win.hide()
@@ -544,11 +544,15 @@ ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
     if (!keepWindow) {
         library.stopWatcher()
     }
-    for (const [path, content] of contents) {
-        await library.save(path, content)
+    const savedPaths = []
+    for (const [path, content, diskContent] of contents) {
+        if (await library.saveForWindowClose(path, content, diskContent)) {
+            savedPaths.push(path)
+        }
     }
     if (shouldKeepWindowOnClose()) {
         win?.hide()
+        return savedPaths
     } else {
         if (keepWindow) {
             library.stopWatcher()
