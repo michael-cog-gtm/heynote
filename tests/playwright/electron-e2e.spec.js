@@ -157,9 +157,10 @@ test.describe('electron app', { tag: "@e2e" }, () => {
 
         const noteTab = page.locator(".tab-item.active").filter({ hasText: "Quit Note" })
         const editor = page.locator('.cm-content[contenteditable="true"]:visible')
-        await noteTab.hover()
+        await expect(noteTab).toBeVisible()
         await editor.click()
         await page.keyboard.insertText("Save this edit on quit")
+        await noteTab.hover()
         await noteTab.locator(".close").click()
 
         const exited = new Promise(resolve => electronApp.process().once("exit", resolve))
