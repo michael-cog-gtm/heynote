@@ -89,6 +89,10 @@ export function quit() {
     app.quit()
 }
 
+function shouldKeepWindowOnClose() {
+    return isMac && !forceQuit
+}
+
 function getVisibleWindowBounds(bounds: { width: number, height: number, x?: number, y?: number }) {
     return ensureWindowBoundsVisible(bounds, screen.getAllDisplays())
 }
@@ -233,7 +237,7 @@ async function createWindow() {
     })
 
     win.on("close", (event) => {
-        if (!forceQuit && CONFIG.get("settings.showInMenu")) {
+        if (!isMac && !forceQuit && CONFIG.get("settings.showInMenu")) {
             event.preventDefault()
             win.hide()
             return
@@ -247,11 +251,12 @@ async function createWindow() {
             visibleOnQuit: win.isVisible(),
         })
 
-        // Prevent the window from closing, and send a message to the renderer which will in turn
-        // send a message to the main process to save the current buffer and close the window.
         if (!!fileLibrary && !fileLibrary.contentSaved) {
             event.preventDefault()
             win?.webContents.send(WINDOW_CLOSE_EVENT)
+        } else if (shouldKeepWindowOnClose()) {
+            event.preventDefault()
+            win.hide()
         }
     })
 
@@ -527,6 +532,29 @@ app.on('activate', () => {
         showWindow()
     } else {
         createWindow()
+    }
+})
+
+ipcMain.handle('buffer:saveForWindowClose', async (event, contents) => {
+    const library = fileLibrary
+    if (!library) {
+        return
+    }
+    const keepWindow = shouldKeepWindowOnClose()
+    if (!keepWindow) {
+        library.stopWatcher()
+    }
+    for (const [path, content] of contents) {
+        await library.save(path, content)
+    }
+    if (shouldKeepWindowOnClose()) {
+        win?.hide()
+    } else {
+        if (keepWindow) {
+            library.stopWatcher()
+        }
+        library.contentSaved = true
+        app.quit()
     }
 })
 

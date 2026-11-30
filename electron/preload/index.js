@@ -108,8 +108,8 @@ contextBridge.exposeInMainWorld("heynote", {
             return await ipcRenderer.invoke("buffer:createDirectory", path)
         },
 
-        async saveAndQuit(contents) {
-            return await ipcRenderer.invoke("buffer:saveAndQuit", contents)
+        async saveForWindowClose(contents) {
+            return await ipcRenderer.invoke("buffer:saveForWindowClose", contents)
         },
 
         async close(path) {

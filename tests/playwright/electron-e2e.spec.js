@@ -8,6 +8,9 @@ import { FileLibrary } from '../../electron/main/file-library'
 import { HeynotePage } from "./test-utils.js"
 import { parseImagesFromString } from "../../src/editor/image/image-parsing.js"
 
+const macOnlyTest = process.platform === 'darwin' ? test : test.skip
+const windowsAndLinuxTest = ['win32', 'linux'].includes(process.platform) ? test : test.skip
+
 
 async function ensureElectronBuild() {
     const mainPath = path.join(process.cwd(), 'dist-electron', 'main', 'index.js')
@@ -209,5 +212,48 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             })
             return types.some((type) => type.startsWith("image/"))
         }).toBe(true)
+    })
+
+    async function setUnsavedScratchContent(suffix) {
+        await expect.poll(() => page.evaluate(() => window._heynote_editor?.contentLoaded)).toBe(true)
+        await page.evaluate((suffix) => {
+            const editor = window._heynote_editor
+            return editor.setContent(editor.getContent() + suffix)
+        }, suffix)
+        const scratchPath = path.join(userDataDir, 'notes', 'scratch.txt')
+        expect(await fs.readFile(scratchPath, 'utf8')).not.toContain(suffix)
+        return scratchPath
+    }
+
+    macOnlyTest('saves and hides on close, reopens on activation, and still quits explicitly', async () => {
+        const scratchPath = await setUnsavedScratchContent('Saved by window close')
+
+        await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+        await expect.poll(() => electronApp.evaluate(({ BrowserWindow, app }) => ({
+            windowVisible: BrowserWindow.getAllWindows()[0]?.isVisible(),
+            dockVisible: app.dock.isVisible(),
+        }))).toEqual({ windowVisible: false, dockVisible: true })
+        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by window close')
+
+        await electronApp.evaluate(({ app }) => app.emit('activate', {}, true))
+        await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => (
+            BrowserWindow.getAllWindows()[0]?.isVisible()
+        ))).toBe(true)
+        expect(await heynotePage.getContent()).toContain('Saved by window close')
+
+        await setUnsavedScratchContent('Saved by explicit quit')
+        await electronApp.close()
+        electronApp = null
+        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by explicit quit')
+    })
+
+    windowsAndLinuxTest('saves and quits on window close without a tray icon', async () => {
+        const scratchPath = await setUnsavedScratchContent('Saved by window close')
+        await Promise.all([
+            electronApp.waitForEvent('close'),
+            electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()),
+        ])
+        electronApp = null
+        expect(await fs.readFile(scratchPath, 'utf8')).toContain('Saved by window close')
     })
 })

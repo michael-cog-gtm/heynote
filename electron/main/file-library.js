@@ -406,15 +406,6 @@ export function setupFileLibraryEventHandlers() {
         return await library.closeFile(path)
     });
 
-    ipcMain.handle('buffer:saveAndQuit', async (event, contents) => {
-        library.stopWatcher()
-        for (const [path, content] of contents) {
-            await library.save(path, content)
-        }
-        library.contentSaved = true
-        app.quit()
-    })
-
     ipcMain.handle('buffer:move', async (event, path, newPath) => {
         return await library.move(path, newPath)
     });
