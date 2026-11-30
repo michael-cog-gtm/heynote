@@ -173,7 +173,7 @@ export class HeynoteEditor {
         })
     }
 
-    async save() {
+    save() {
         if (!this.contentLoaded) {
             return
         }
@@ -181,32 +181,37 @@ export class HeynoteEditor {
         if (content === this.diskContent) {
             return
         }
-        //console.log("saving:", this.path)
-        const result = window.heynote.buffer.save(this.path, content)
-        if (result === false) {
-            return false
-        }
-        this.diskContent = content
-        await result
+        return this.saveContent(content, this.diskContent)
     }
 
-    getContent() {
-        this.note.content = this.view.state.sliceDoc()
-        this.note.cursors = this.view.state.selection.toJSON()
+    saveContent(content, previousContent) {
+        const result = window.heynote.buffer.save(this.path, content, previousContent)
+        if (result !== false && result !== null) {
+            this.diskContent = content
+        }
+        return result
+    }
+
+    getContent(state = this.view.state) {
+        const note = state === this.view.state
+            ? this.note
+            : Object.assign(new NoteFormat(), { metadata: { ...this.note.metadata } })
+        note.content = state.sliceDoc()
+        note.cursors = state.selection.toJSON()
 
         // fold state
         const foldedRanges = []
-        this.view.state.field(foldState, false)?.between(0, this.view.state.doc.length, (from, to) => {
+        state.field(foldState, false)?.between(0, state.doc.length, (from, to) => {
             foldedRanges.push({from, to})
         })
-        this.note.foldedRanges = foldedRanges
+        note.foldedRanges = foldedRanges
         
-        const ranges = this.note.cursors.ranges
+        const ranges = note.cursors.ranges
         if (ranges.length == 1 && ranges[0].anchor == 0 && ranges[0].head == 0) {
             console.log("DEBUG!! Cursor is at 0,0")
             console.trace()
         }
-        return this.note.serialize()
+        return note.serialize()
     }
 
     async loadContent() {
@@ -422,8 +427,8 @@ export class HeynoteEditor {
         deleteBlock(this)(this.view)
     }
 
-    appendBlockContent(content) {
-        this.view.dispatch({
+    appendBlockContent(content, save = false) {
+        const transaction = this.view.state.update({
             changes: {
                 from: this.view.state.doc.length,
                 to: this.view.state.doc.length,
@@ -431,6 +436,10 @@ export class HeynoteEditor {
             },
             annotations: [heynoteEvent.of(APPEND_BLOCK)],
         })
+        if (save && this.saveContent(this.getContent(transaction.state)) === false) {
+            return false
+        }
+        this.view.dispatch(transaction)
     }
 
     setCurrentLanguage(lang, auto=false) {
@@ -472,11 +481,11 @@ export class HeynoteEditor {
     }
 
     destroy(save=true) {
+        if (save && this.save() === false) {
+            return false
+        }
         if (this.onChange) {
             window.heynote.buffer.removeOnChangeCallback(this.path, this.onChange)
-        }
-        if (save) {
-            this.save()
         }
         this.contentLoaded = false
         this.view.destroy()

@@ -158,6 +158,9 @@ export const useHeynoteStore = defineStore("heynote", {
                 return
             }
             const editorCacheStore = useEditorCacheStore()
+            if (editorCacheStore.freeEditor(path) === false) {
+                return
+            }
             
             // add the tab being closed to the closed tabs stack with its position
             const tabIndex = this.openTabs.indexOf(path)
@@ -170,7 +173,6 @@ export const useHeynoteStore = defineStore("heynote", {
             this.openTabs = this.openTabs.filter((p) => p !== path)
             if (this.currentBufferPath === path) {
                 this.currentEditor = null
-                editorCacheStore.freeEditor(path)
                 // if the current tab is closed, switch to the most recently used buffer that is open
                 const recentBuffers = this.recentBufferPaths.filter((p) => p !== path && this.openTabs.includes(p))
                 if (recentBuffers.length > 0) {
@@ -181,9 +183,6 @@ export const useHeynoteStore = defineStore("heynote", {
                 } else {
                     this.openBuffer(SCRATCH_FILE_NAME)
                 }
-            } else {
-                // if the current tab is not the one being closed, just free the editor
-                editorCacheStore.freeEditor(path)
             }
         },
 
@@ -391,6 +390,7 @@ export const useHeynoteStore = defineStore("heynote", {
 
             if (isWebApp) {
                 if (!window.heynote.buffer.archiveScratch(path, archivedNote.serialize(), initialScratchContent)) {
+                    await this.updateBuffers()
                     return false
                 }
             } else {
@@ -475,6 +475,7 @@ export const useHeynoteStore = defineStore("heynote", {
                     content ??= sourceEditor.getContent()
                 }
                 if (await window.heynote.buffer.move(path, newPath, content) === false) {
+                    await this.updateBuffers()
                     return false
                 }
                 editorCacheStore.freeEditor(path, false)
@@ -512,7 +513,9 @@ export const useHeynoteStore = defineStore("heynote", {
                 throw new Error("Can't delete scratch file")
             }
             const editorCacheStore = useEditorCacheStore()
-            editorCacheStore.freeEditor(path)
+            if (editorCacheStore.freeEditor(path) === false) {
+                return
+            }
             this.recentBufferPaths = this.recentBufferPaths.filter((p) => p !== path)
             this.openTabs = this.openTabs.filter((p) => p !== path)
             this.closedTabs = this.closedTabs.filter((closedTab) => closedTab.path !== path)

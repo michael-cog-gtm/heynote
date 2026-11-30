@@ -35,11 +35,13 @@
 
             // set up window close handler that will save the buffer and quit
             this.onWindowClose = (_event, beforeUnloadEvent) => {
-                //console.log("content to save:", JSON.stringify(this.editorCacheStore.getContentToSave()))
-                const result = window.heynote.buffer.saveAndQuit(this.editorCacheStore.getAllBufferContent())
-                if (beforeUnloadEvent && result === false) {
-                    beforeUnloadEvent.preventDefault()
-                    beforeUnloadEvent.returnValue = true
+                if (beforeUnloadEvent) {
+                    if (!this.editorCacheStore.saveWebBuffers()) {
+                        beforeUnloadEvent.preventDefault()
+                        beforeUnloadEvent.returnValue = true
+                    }
+                } else {
+                    window.heynote.buffer.saveAndQuit(this.editorCacheStore.getAllBufferContent())
                 }
             }
             window.heynote.mainProcess.on(WINDOW_CLOSE_EVENT, this.onWindowClose)

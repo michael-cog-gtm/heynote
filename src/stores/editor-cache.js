@@ -93,7 +93,9 @@ export const useEditorCacheStore = defineStore("editorCache", {
             if (!this.cache[pathToFree]) {
                 return
             }
-            this.cache[pathToFree].destroy(save)
+            if (toRaw(this.cache[pathToFree]).destroy(save) === false) {
+                return false
+            }
             delete this.cache[pathToFree]
             this.lru = this.lru.filter(p => p !== pathToFree)
             delete this.accessTimes[pathToFree]
@@ -133,12 +135,9 @@ export const useEditorCacheStore = defineStore("editorCache", {
 
         clearCache(save=true) {
             console.log("Clearing editor cache")
-            this.eachEditor((editor) => {
-                editor.destroy(save=save)
-            })
-            this.cache = {}
-            this.accessTimes = {}
-            this.lru = []
+            for (const path of Object.keys(this.cache)) {
+                this.freeEditor(path, save)
+            }
         },
 
         onCurrenciesLoaded() {
@@ -240,7 +239,9 @@ export const useEditorCacheStore = defineStore("editorCache", {
 
             const content = editor.getActiveBlockContent()
             otherEditor.contentLoadedPromise.then(() => {
-                otherEditor.appendBlockContent(content)
+                if (otherEditor.appendBlockContent(content, window.heynote.platform.isWebApp) === false) {
+                    return
+                }
                 editor.deleteActiveBlock()
 
                 // add the target buffer to recent buffers so that it shows up at the top of the buffer selector
@@ -257,17 +258,17 @@ export const useEditorCacheStore = defineStore("editorCache", {
         },
 
         getAllBufferContent() {
-            const contents = []
-            for (const [path, editor] of Object.entries(toRaw(this.cache))) {
-                if (window.heynote.platform.isWebApp && !editor.contentLoaded) {
-                    continue
+            return Object.entries(this.cache).map(([path, editor]) => [path, editor.getContent()])
+        },
+
+        saveWebBuffers() {
+            let saved = true
+            this.eachEditor((editor) => {
+                if (editor.save() === false) {
+                    saved = false
                 }
-                const content = editor.getContent()
-                if (!window.heynote.platform.isWebApp || content !== editor.diskContent) {
-                    contents.push([path, content])
-                }
-            }
-            return contents
+            })
+            return saved
         },
     },
 })

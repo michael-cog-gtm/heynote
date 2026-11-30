@@ -1,6 +1,24 @@
 import { test, expect } from "@playwright/test"
 import { HeynotePage } from "./test-utils.js"
 
+const storedBuffer = (page, path) => page.evaluate(path => localStorage.getItem(`heynote-library__${path}`), path)
+const visibleEditor = page => page.locator(".cm-editor:visible .cm-content")
+
+async function openWorkNote(page) {
+    await page.locator(".buffer-tree .buffer", { hasText: "Work" }).click()
+    await expect(visibleEditor(page)).toContainText("Original work")
+}
+
+async function openWithSharedNotes(page, context) {
+    const first = new HeynotePage(page)
+    await first.goto()
+    await first.setContent("\n∞∞∞text\nOriginal Scratch")
+    await page.evaluate(() => window._heynote_editor.notesStore.saveNewBuffer("work.txt", "Work", "\n∞∞∞text\nOriginal work"))
+    const secondPage = await context.newPage()
+    await new HeynotePage(secondPage).goto()
+    return { first, secondPage }
+}
+
 test("a stale browser tab cannot overwrite another tab's saved edits", async ({ page, context }) => {
     const firstTab = new HeynotePage(page)
     await firstTab.goto()
@@ -66,7 +84,7 @@ for (const hasDraft of [false, true]) {
     })
 }
 
-for (const operation of ["rename", "move"]) {
+for (const operation of ["rename", "rename without changing the path of", "move"]) {
     test(`a stale tab cannot ${operation} a changed note`, async ({ page, context }) => {
         const firstTab = new HeynotePage(page)
         await firstTab.goto()
@@ -88,10 +106,10 @@ for (const operation of ["rename", "move"]) {
         const latestWork = await page.evaluate(() => localStorage.getItem("heynote-library__work.txt"))
         expect(latestWork).toContain("updated")
 
-        if (operation === "rename") {
+        if (operation.startsWith("rename")) {
             await secondPage.evaluate(() => window._heynote_editor.notesStore.editBufferMetadata("work.txt"))
             const name = secondPage.locator(".new-note input[placeholder='Name']")
-            await name.fill("Renamed work")
+            await name.fill(operation === "rename" ? "Renamed work" : "WORK")
             await name.press("Enter")
             await expect(secondPage.locator(".new-note")).toBeVisible()
         } else {
@@ -110,3 +128,125 @@ for (const operation of ["rename", "move"]) {
         }))).toEqual({ source: latestWork, renamed: null, moved: null })
     })
 }
+
+test("closing a note with a rejected draft leaves it open", async ({ page, context }) => {
+    const { secondPage } = await openWithSharedNotes(page, context)
+    await openWorkNote(page)
+    await openWorkNote(secondPage)
+    await visibleEditor(page).pressSequentially(" newer")
+    await page.evaluate(() => window._heynote_editor.save())
+    const latestWork = await storedBuffer(page, "work.txt")
+    await visibleEditor(secondPage).pressSequentially(" unsaved")
+    const conflict = secondPage.locator(".error-messages")
+    await expect(conflict).toContainText("changed in another tab")
+    await conflict.getByRole("button", { name: "Close" }).click()
+    const tab = secondPage.locator(".tab-item", { hasText: "Work" })
+    await tab.hover()
+    await tab.locator("button.close").click()
+    await expect(tab).toHaveClass(/active/)
+    await expect(visibleEditor(secondPage)).toContainText("unsaved")
+    expect(await storedBuffer(page, "work.txt")).toBe(latestWork)
+})
+
+test("a block move into a stale cached note leaves both notes unchanged", async ({ page, context }) => {
+    const { secondPage } = await openWithSharedNotes(page, context)
+    await openWorkNote(page)
+    await openWorkNote(secondPage)
+    await secondPage.locator(".tab-item", { hasText: "Scratch" }).click()
+    const scratchBefore = await storedBuffer(page, "scratch.txt")
+    await visibleEditor(page).pressSequentially(" newer")
+    await page.evaluate(() => window._heynote_editor.save())
+    const workBefore = await storedBuffer(page, "work.txt")
+    const second = new HeynotePage(secondPage)
+    await visibleEditor(secondPage).press(second.agnosticKey("Mod+S"))
+    await secondPage.keyboard.press("Enter")
+    await expect(secondPage.locator(".error-messages")).toContainText("changed in another tab")
+    await secondPage.evaluate(() => window._heynote_editor.save())
+    expect(await storedBuffer(page, "scratch.txt")).toBe(scratchBefore)
+    expect(await storedBuffer(page, "work.txt")).toBe(workBefore)
+    await secondPage.locator(".error-messages button.close").click()
+    await secondPage.locator(".tab-item", { hasText: "Work" }).click()
+    await expect(visibleEditor(secondPage)).not.toContainText("Original Scratch")
+})
+
+test("canceling a real browser reload keeps a conflicted draft and lets another note undo its close-time save", async ({ page, context, browserName }) => {
+    test.skip(browserName !== "chromium", "Native Chromium reload confirmation")
+    const { first, secondPage } = await openWithSharedNotes(page, context)
+    await first.setContent("\n∞∞∞text\nNewer Scratch")
+    await visibleEditor(secondPage).pressSequentially(" draft")
+    await expect(secondPage.locator(".error-messages")).toContainText("changed in another tab")
+    await secondPage.locator(".error-messages button.close").click()
+    await openWorkNote(secondPage)
+    await secondPage.evaluate(() => window._heynote_editor.save())
+    const originalWork = await storedBuffer(page, "work.txt")
+    await visibleEditor(secondPage).pressSequentially("X")
+    expect(await storedBuffer(page, "work.txt")).toBe(originalWork)
+
+    const dialogPromise = secondPage.waitForEvent("dialog").then(async dialog => {
+        const type = dialog.type()
+        await dialog.dismiss()
+        return type
+    })
+    await secondPage.evaluate(() => { setTimeout(() => window.location.reload()) })
+    expect(await dialogPromise).toBe("beforeunload")
+    expect(await storedBuffer(page, "work.txt")).toContain("X")
+    await secondPage.evaluate(() => window._heynote_editor.undo())
+    await expect.poll(() => storedBuffer(page, "work.txt")).toBe(originalWork)
+    await secondPage.locator(".tab-item", { hasText: "Scratch" }).click()
+    await expect(visibleEditor(secondPage)).toContainText("draft")
+})
+
+test("caret-only changes do not warn or overwrite a newer note on unload", async ({ page, context }) => {
+    const { first, secondPage } = await openWithSharedNotes(page, context)
+    const cursorPosition = () => secondPage.evaluate(() => window._heynote_editor.getCursorPosition())
+    const initialPosition = await cursorPosition()
+    await visibleEditor(secondPage).press("ArrowLeft")
+    expect(await cursorPosition()).not.toBe(initialPosition)
+    await first.setContent("\n∞∞∞text\nNewer Scratch")
+    const latestScratch = await storedBuffer(page, "scratch.txt")
+    expect(await secondPage.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true)
+    await expect(secondPage.locator(".error-messages")).toHaveCount(0)
+    expect(await storedBuffer(page, "scratch.txt")).toBe(latestScratch)
+})
+
+test("an occupied destination shows a conflict and refreshes the library", async ({ page, context }) => {
+    const { secondPage } = await openWithSharedNotes(page, context)
+    await openWorkNote(secondPage)
+    const workBefore = await storedBuffer(page, "work.txt")
+    await secondPage.evaluate(() => window._heynote_editor.notesStore.editBufferMetadata("work.txt"))
+    const name = secondPage.locator(".new-note input[placeholder='Name']")
+    await expect(name).toHaveValue("Work")
+    await page.evaluate(() => window._heynote_editor.notesStore.saveNewBuffer("planned.txt", "Someone else's note", "\n∞∞∞text\nKeep this note"))
+    await name.fill("Planned")
+    await name.press("Enter")
+    await expect(secondPage.locator(".error-messages")).toContainText('"planned.txt" because a note already exists')
+    await expect(secondPage.locator(".buffer-tree .buffer", { hasText: "Someone else's note" })).toBeVisible()
+    expect(await storedBuffer(page, "work.txt")).toBe(workBefore)
+    expect(await storedBuffer(page, "planned.txt")).toContain("Keep this note")
+})
+
+test("Scratch is not reset if archive folder metadata fails to save", async ({ page }) => {
+    const app = new HeynotePage(page)
+    await app.goto()
+    await app.setContent("\n∞∞∞text\nKeep Scratch")
+    const scratchBefore = await storedBuffer(page, "scratch.txt")
+    const error = await page.evaluate(async () => {
+        const setItem = Storage.prototype.setItem
+        Storage.prototype.setItem = function (key, value) {
+            if (key === "heynote-library-directories") {
+                throw new DOMException("Folder metadata is over quota", "QuotaExceededError")
+            }
+            return setItem.call(this, key, value)
+        }
+        try {
+            await window._heynote_editor.notesStore.archiveScratchBuffer("archive/saved.txt", "Saved")
+        } catch (failure) {
+            return failure.name
+        } finally {
+            Storage.prototype.setItem = setItem
+        }
+    })
+    expect(error).toBe("QuotaExceededError")
+    expect(await storedBuffer(page, "scratch.txt")).toBe(scratchBefore)
+    await expect(visibleEditor(page)).toContainText("Keep Scratch")
+})

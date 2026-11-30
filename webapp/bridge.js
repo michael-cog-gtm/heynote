@@ -16,7 +16,7 @@ import { generateClientId, TEST_CLIENT_ID } from "@/src/common/client-id";
 import { CURRENCY_RATES_URL, getCurrencyFetchOptions } from "@/src/common/currency-request";
 import { normalizeLibrarySearchMatch } from "@/src/common/library-search-match";
 import { isLibrarySearchQueryLongEnough } from "@/src/common/library-search-query.js";
-import { useErrorStore } from "@/src/stores/error-store";
+import { useErrorStore } from "@/src/stores/error-store"
 import { NoteFormat } from "../src/common/note-format";
 
 const NOTE_KEY_PREFIX = "heynote-library__"
@@ -158,15 +158,32 @@ function matchesLoadedBuffer(path, storedContent) {
     return storedContent === (loadedBuffers.get(path) ?? null) || reportBufferConflict(path)
 }
 
+function destinationAvailable(path) {
+    if (localStorage.getItem(noteKey(path)) !== null) {
+        useErrorStore().addError(`Couldn't save to "${path}" because a note already exists there.`)
+        return false
+    }
+    return true
+}
+
 function writeBuffer(path, content) {
     localStorage.setItem(noteKey(path), content)
     loadedBuffers.set(path, content)
     reportedConflicts.delete(path)
 }
 
-function saveBuffer(path, content) {
-    if (!matchesLoadedBuffer(path, localStorage.getItem(noteKey(path)))) {
-        return false
+function withoutViewState(content) {
+    const note = NoteFormat.load(content)
+    const { cursors, foldedRanges, formatVersion, ...metadata } = note.metadata
+    return JSON.stringify(metadata) + note.content
+}
+
+function saveBuffer(path, content, previousEditorContent) {
+    if (localStorage.getItem(noteKey(path)) !== (loadedBuffers.get(path) ?? null)) {
+        if (previousEditorContent !== undefined && withoutViewState(content) === withoutViewState(previousEditorContent)) {
+            return null
+        }
+        return reportBufferConflict(path)
     }
     writeBuffer(path, content)
     return true
@@ -281,12 +298,12 @@ const Heynote = {
             if (!matchesLoadedBuffer(SCRATCH_FILE_NAME, localStorage.getItem(noteKey(SCRATCH_FILE_NAME)))) {
                 return false
             }
-            if (localStorage.getItem(noteKey(path)) !== null) {
-                throw new Error(`Note already exists: ${path}`)
+            if (!destinationAvailable(path)) {
+                return false
             }
             localStorage.setItem(noteKey(path), content)
-            writeBuffer(SCRATCH_FILE_NAME, initialScratchContent)
             createStoredDirectory(path.slice(0, Math.max(0, path.lastIndexOf("/"))))
+            writeBuffer(SCRATCH_FILE_NAME, initialScratchContent)
             return true
         },
 
@@ -329,21 +346,11 @@ const Heynote = {
             if (loadedBuffers.has(path) && !matchesLoadedBuffer(path, storedContent)) {
                 return false
             }
-            if (localStorage.getItem(noteKey(newPath)) !== null) {
-                throw new Error(`Note already exists: ${newPath}`)
+            if (!destinationAvailable(newPath)) {
+                return false
             }
             localStorage.setItem(noteKey(newPath), content ?? storedContent)
             localStorage.removeItem(noteKey(path))
-        },
-
-        saveAndQuit(contents) {
-            let saved = true
-            for (const [path, content] of contents) {
-                if (!saveBuffer(path, content)) {
-                    saved = false
-                }
-            }
-            return saved
         },
 
         async exists(path) {
