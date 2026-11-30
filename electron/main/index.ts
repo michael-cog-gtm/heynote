@@ -15,7 +15,7 @@ import CONFIG from "../config"
 import { isDev, isLinux, isMac, isWindows } from '../detect-platform';
 import { initializeAutoUpdate, checkForUpdates, updateAutoInstallUpdates } from './auto-update';
 import { fixElectronCors } from './cors';
-import { ensureWindowBoundsVisible } from './window-bounds';
+import { ensureWindowBoundsVisible, restoreWindowBounds } from "./window-bounds"
 import { 
     FileLibrary, 
     setupFileLibraryEventHandlers, 
@@ -73,6 +73,8 @@ const preload = join(__dirname, '../preload/index.js')
 const url = process.env.VITE_DEV_SERVER_URL
 const indexHtml = join(process.env.DIST, 'index.html')
 const OPEN_AT_LOGIN_ARG = "--heynote-open-at-login"
+const MIN_WINDOW_WIDTH = 680
+const MIN_WINDOW_HEIGHT = 480
 
 // if this version is a beta version, set the release channel to beta
 const isBetaVersion = app.getVersion().includes("beta")
@@ -159,7 +161,7 @@ function wasOpenedAtLogin() {
 
 async function createWindow() {
     // read any stored window settings from config, or use defaults
-    let windowBounds = {
+    const savedBounds = {
         width: CONFIG.get("windowConfig.width", 940) as number,
         height: CONFIG.get("windowConfig.height", 720) as number,
         x: CONFIG.get("windowConfig.x"),
@@ -173,7 +175,12 @@ async function createWindow() {
     let currentWindowIsMaximized = windowWasMaximized
     let currentWindowIsFullScreen = windowWasFullScreen
 
-    windowBounds = getVisibleWindowBounds(windowBounds)
+    const windowBounds = restoreWindowBounds(
+        savedBounds,
+        { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT },
+        screen.getAllDisplays(),
+        screen.getPrimaryDisplay(),
+    )
 
     const pngSystems: NodeJS.Platform[] = ["linux", "freebsd", "openbsd", "netbsd"]
     const icon = join(
@@ -189,6 +196,8 @@ async function createWindow() {
     win = new BrowserWindow(Object.assign({
         title: 'heynote',
         icon,
+        minWidth: MIN_WINDOW_WIDTH,
+        minHeight: MIN_WINDOW_HEIGHT,
         backgroundColor: nativeTheme.shouldUseDarkColors ? '#262B37' : '#FFFFFF',
         accentColor: undefined,
         show: !hideOnStartup,

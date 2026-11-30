@@ -104,6 +104,12 @@
         },
 
         watch: {
+            activeTab: {
+                flush: "post",
+                handler() {
+                    this.$refs.settingsContent.scrollTop = 0
+                },
+            },
             keyBindings(newKeyBindings) {
                 this.updateSettings()
             }
@@ -220,7 +226,7 @@
                         />
                     </ul>
                 </nav>
-                <div class="settings-content">
+                <div class="settings-content" ref="settingsContent">
                     <TabContent tab="general" :activeTab="activeTab">
                         <div class="row" v-if="!isWebApp">
                             <div class="entry">
@@ -597,8 +603,6 @@
             background: rgba(0, 0, 0, 0.5)
         
         .dialog
-            --dialog-height: 600px
-            --bottom-bar-height: 48px
             box-sizing: border-box
             z-index: 2
             position: absolute
@@ -606,7 +610,7 @@
             top: 50%
             transform: translate(-50%, -50%)
             width: 820px
-            height: var(--dialog-height)
+            height: 600px
             max-width: 100%
             max-height: 100%
             display: flex
@@ -615,7 +619,7 @@
             background: #fff
             color: #333
             box-shadow: 0 0 25px rgba(0, 0, 0, 0.2)
-            overflow-y: auto
+            overflow: hidden
             &:active, &:selected, &:focus, &:focus-visible
                 border: none
                 outline: none
@@ -624,14 +628,15 @@
                 color: #eee
                 box-shadow: 0 0 25px rgba(0, 0, 0, 0.3)
             .dialog-content
-                flex-grow: 1
+                flex: 1
+                min-height: 0
                 display: flex
-                height: calc(var(--dialog-height) - var(--bottom-bar-height))
                 .sidebar
                     box-sizing: border-box
                     width: 140px
                     border-right: 1px solid #eee
                     padding-top: 20px
+                    overflow-y: auto
                     +dark-mode
                         border-right: 1px solid #222
                     h1
@@ -702,7 +707,8 @@
                                         color: #aaa
             .bottom-bar
                 box-sizing: border-box
-                height: var(--bottom-bar-height)
+                flex-shrink: 0
+                height: 48px
                 border-radius: 0 0 5px 5px
                 background: #eee
                 text-align: right

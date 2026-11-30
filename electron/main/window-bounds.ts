@@ -21,13 +21,13 @@ function hasPosition(bounds: WindowBounds): bounds is Required<WindowBounds> {
     return bounds.x !== undefined && bounds.y !== undefined
 }
 
-function intersects(a: Required<WindowBounds>, b: RectangleBounds) {
+function overlapArea(a: Required<WindowBounds>, b: RectangleBounds) {
     const left = Math.max(a.x, b.x)
     const right = Math.min(a.x + a.width, b.x + b.width)
     const top = Math.max(a.y, b.y)
     const bottom = Math.min(a.y + a.height, b.y + b.height)
 
-    return right > left && bottom > top
+    return Math.max(0, right - left) * Math.max(0, bottom - top)
 }
 
 function distanceFromPointToRect(point: { x: number, y: number }, rect: RectangleBounds) {
@@ -66,10 +66,43 @@ export function ensureWindowBoundsVisible(bounds: WindowBounds, displays: Displa
         return bounds
     }
 
-    if (displays.some((display) => intersects(bounds, display.bounds))) {
+    if (displays.some((display) => overlapArea(bounds, display.bounds) > 0)) {
         return bounds
     }
 
     const targetDisplay = getNearestDisplay(bounds, displays)
     return clampToWorkArea(bounds, targetDisplay.workArea)
+}
+
+export function restoreWindowBounds(
+    bounds: WindowBounds,
+    minimumSize: Pick<WindowBounds, "width" | "height">,
+    displays: DisplayBounds[],
+    primaryDisplay: DisplayBounds,
+): WindowBounds {
+    if (bounds.width >= minimumSize.width && bounds.height >= minimumSize.height) {
+        return ensureWindowBoundsVisible(bounds, displays)
+    }
+
+    const width = Math.max(bounds.width, minimumSize.width)
+    const height = Math.max(bounds.height, minimumSize.height)
+    if (!hasPosition(bounds)) {
+        return { ...bounds, width, height }
+    }
+
+    const halfWindowArea = bounds.width * bounds.height / 2
+    const workArea = displays.find((display) => overlapArea(bounds, display.bounds) > halfWindowArea)?.workArea
+    if (workArea && width <= workArea.width && height <= workArea.height) {
+        return clampToWorkArea({ ...bounds, width, height }, workArea)
+    }
+
+    const primaryWorkArea = primaryDisplay.workArea
+    const centeredWidth = Math.max(minimumSize.width, Math.min(width, primaryWorkArea.width))
+    const centeredHeight = Math.max(minimumSize.height, Math.min(height, primaryWorkArea.height))
+    return {
+        width: centeredWidth,
+        height: centeredHeight,
+        x: primaryWorkArea.x + Math.round((primaryWorkArea.width - centeredWidth) / 2),
+        y: primaryWorkArea.y + Math.round((primaryWorkArea.height - centeredHeight) / 2),
+    }
 }
