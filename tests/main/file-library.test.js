@@ -106,18 +106,95 @@ describe("FileLibrary", () => {
         })
     }
 
-    it("skips a close save if the note is replaced while reading the old version", async () => {
+    it.each([
+        ["synced edit", false, "synced edit"],
+        ["original", true, "local edit"],
+    ])("rechecks the baseline after an atomic replacement with %s", async (replacementContent, saved, finalContent) => {
         const { FileLibrary } = await loadFileLibrary()
         library = new FileLibrary(tmpDir, {})
         const notePath = path.join(tmpDir, "note.txt")
         const replacement = path.join(tmpDir, "replacement.txt")
         await library.create("note.txt", "original")
         const original = await library.load("note.txt")
-        fs.writeFileSync(replacement, "synced edit")
-        afterReadingNote(notePath, () => fs.renameSync(replacement, notePath))
+        fs.writeFileSync(replacement, replacementContent)
+        let replaced = false
+        afterReadingNote(notePath, () => {
+            if (!replaced) {
+                fs.renameSync(replacement, notePath)
+                replaced = true
+            }
+        })
 
-        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
-        expect(fs.readFileSync(notePath, "utf8")).toBe("synced edit")
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(saved)
+        expect(fs.readFileSync(notePath, "utf8")).toBe(finalContent)
+    })
+
+    it("reports a failed close save when the note keeps being replaced with identical bytes", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        const replacement = path.join(tmpDir, "replacement.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const replace = vi.fn(() => {
+            fs.writeFileSync(replacement, original)
+            fs.renameSync(replacement, notePath)
+        })
+        afterReadingNote(notePath, replace)
+
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_UNSTABLE" })
+        expect(replace).toHaveBeenCalledTimes(3)
+        expect(fs.readFileSync(notePath, "utf8")).toBe(original)
+    })
+
+    it("rejects saves after a cached note's parent is redirected outside the library", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        const root = path.join(tmpDir, "library")
+        const outside = path.join(tmpDir, "library-outside")
+        fs.mkdirSync(root)
+        fs.mkdirSync(outside)
+        library = new FileLibrary(root, {})
+        await library.create("folder/note.txt", "original")
+        const original = await library.load("folder/note.txt")
+        const externalNote = path.join(outside, "note.txt")
+        fs.writeFileSync(externalNote, original)
+        fs.renameSync(path.join(root, "folder"), path.join(root, "old-folder"))
+        fs.symlinkSync(outside, path.join(root, "folder"), "junction")
+
+        await expect(library.save("folder/note.txt", "local edit"))
+            .rejects.toMatchObject({ code: "ERR_NOTE_OUTSIDE_LIBRARY" })
+        await expect(library.saveForWindowClose("folder/note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_OUTSIDE_LIBRARY" })
+        expect(fs.readFileSync(externalNote, "utf8")).toBe(original)
+    })
+
+    it.skipIf(process.platform === "win32")("rejects saves through a note symlink present at load time", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("target.txt", "original")
+        fs.symlinkSync("target.txt", path.join(tmpDir, "note.txt"))
+        const original = await library.load("note.txt")
+
+        await expect(library.save("note.txt", "local edit")).rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "ERR_NOTE_NOT_REGULAR" })
+        expect(fs.readFileSync(path.join(tmpDir, "target.txt"), "utf8")).toBe("original")
+    })
+
+    it.skipIf(process.platform === "win32")("does not follow a symlink at the atomic staging path", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        const target = path.join(tmpDir, "target.txt")
+        fs.writeFileSync(target, "untouched")
+        fs.symlinkSync(target, path.join(tmpDir, "note.txt.__new__"))
+
+        await expect(library.save("note.txt", "local edit")).rejects.toMatchObject({ code: "EEXIST" })
+        await expect(library.saveForWindowClose("note.txt", "local edit", original))
+            .rejects.toMatchObject({ code: "EEXIST" })
+        expect(fs.readFileSync(target, "utf8")).toBe("untouched")
     })
 
     it("never publishes a stale refresh after autosave replaces the note", async () => {

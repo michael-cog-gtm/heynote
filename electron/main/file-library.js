@@ -1,6 +1,6 @@
 import fs from "fs"
 import os from "node:os"
-import { join, basename } from "path"
+import { join, basename, dirname, relative, isAbsolute, sep } from "path"
 
 import * as jetpack from "fs-jetpack";
 import { app, ipcMain, dialog } from "electron"
@@ -93,16 +93,17 @@ export class FileLibrary {
         if (this.files[path]) {
             return this.files[path].load()
         }
-        const fullPath = fs.realpathSync(join(this.basePath, path))
+        const fullPath = join(this.basePath, path)
         this.files[path] = new NoteBuffer({fullPath, library:this})
         return await this.files[path].load()
     }
 
-    async save(path, content) {
+    async save(path, content, diskContent) {
         if (!this.files[path]) {
             throw new Error(`File not loaded: ${path}`)
         }
-        return await this.files[path].save(content)
+        const buffer = this.files[path]
+        return diskContent === undefined ? buffer.save(content) : await buffer.saveIfUnchanged(content, diskContent)
     }
 
     async saveForWindowClose(path, content, diskContent) {
@@ -110,11 +111,7 @@ export class FileLibrary {
         if (!buffer) {
             return false
         }
-        const snapshot = await buffer.read()
-        if (!snapshot || snapshot.content !== diskContent) {
-            return false
-        }
-        return await buffer.save(content, snapshot.stats)
+        return await buffer.saveIfUnchanged(content, diskContent)
     }
 
     async create(path, content) {
@@ -417,22 +414,57 @@ export class NoteBuffer {
         return requireRegularNote(fs.statSync(this.fullPath, { bigint: true }), this.fullPath)
     }
 
-    async save(content, expectedStats) {
+    getWriteTarget() {
         try {
-            const stats = this.stat()
-            if (expectedStats && !sameNoteVersion(expectedStats, stats)) {
-                return false
+            const parent = fs.realpathSync(dirname(this.fullPath))
+            const location = relative(this.library.basePath, parent)
+            if (location === ".." || location.startsWith(".." + sep) || isAbsolute(location)) {
+                throw Object.assign(new Error(`Note is outside the library: ${this.fullPath}`), { code: "ERR_NOTE_OUTSIDE_LIBRARY" })
             }
+            const path = join(parent, basename(this.fullPath))
+            return { path, stats: requireRegularNote(fs.lstatSync(path, { bigint: true }), path) }
         } catch (error) {
-            if (isMissingNote(error)) {
+            if (!isMissingNote(error)) {
+                throw error
+            }
+        }
+    }
+
+    async saveIfUnchanged(content, diskContent) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (!this.getWriteTarget()) {
                 return false
             }
+            const snapshot = await this.read()
+            const target = this.getWriteTarget()
+            if (!target) {
+                return false
+            }
+            if (!snapshot || !sameNoteVersion(snapshot.stats, target.stats)) {
+                continue
+            }
+            if (snapshot.content !== diskContent) {
+                return false
+            }
+            return this.write(target.path, content)
+        }
+        throw Object.assign(new Error(`Note changed repeatedly during save: ${this.fullPath}`), { code: "ERR_NOTE_UNSTABLE" })
+    }
+
+    save(content) {
+        const target = this.getWriteTarget()
+        return target ? this.write(target.path, content) : false
+    }
+
+    write(path, content) {
+        const temporaryPath = path + ".__new__"
+        fs.writeFileSync(temporaryPath, content, { flag: "wx", mode: 0o600 })
+        try {
+            fs.renameSync(temporaryPath, path)
+        } catch (error) {
+            fs.rmSync(temporaryPath, { force: true })
             throw error
         }
-        this.library.jetpack.write(this.fullPath, content, {
-            atomic: true,
-            mode: '600',
-        })
         this._lastKnownContent = content
         return true
     }
@@ -449,8 +481,8 @@ export function setupFileLibraryEventHandlers() {
     });
 
 
-    ipcMain.handle('buffer:save', async (event, path, content) => {
-        return await library.save(path, content)
+    ipcMain.handle('buffer:save', async (event, path, content, diskContent) => {
+        return await library.save(path, content, diskContent)
     });
 
     ipcMain.handle('buffer:create', async (event, path, content) => {

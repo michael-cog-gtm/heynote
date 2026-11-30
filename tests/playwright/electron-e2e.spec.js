@@ -418,6 +418,36 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
     })
 
+    test("evicting an editor with stale text and a local cursor change preserves the synced edit", async () => {
+        const notePath = "folder/synced.txt"
+        const syncedPath = await cacheNote(notePath, "\n∞∞∞text\nOriginal text")
+        await heynotePage.setCursorPosition(12)
+        await page.evaluate(() => {
+            window.__editorToEvict = window._heynote_editor
+            window._heynote_editor.notesStore.openBuffer("scratch.txt")
+        })
+        await expect.poll(() => page.evaluate(() => window._heynote_editor.path)).toBe("scratch.txt")
+
+        const syncedContent = "\n∞∞∞text\nExternal edit"
+        await fs.writeFile(syncedPath, syncedContent)
+        const staleContent = await page.evaluate(async (notePath) => {
+            const editor = window.__editorToEvict
+            const content = editor.getContent()
+            const save = editor.save.bind(editor)
+            let pending
+            editor.save = (...args) => (pending = save(...args))
+            editor.notesStore.closeTab(notePath)
+            if (!pending) {
+                throw new Error("Eviction did not attempt to save the note")
+            }
+            await pending
+            return content
+        }, notePath)
+        expect(NoteFormat.load(staleContent).content).toContain("Original text")
+        expect(NoteFormat.load(staleContent).cursors.ranges).toEqual([{ anchor: 12, head: 12 }])
+        expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
+    })
+
     test("quit preserves external edits and deletions to cached notes", async () => {
         const syncedPath = await cacheNote("folder/synced.txt", "\n∞∞∞text\nOriginal text")
         const deletedPath = await cacheNote("folder/deleted.txt", "\n∞∞∞text\nOriginal text")

@@ -147,11 +147,12 @@ export class HeynoteEditor {
         })
 
         // make sure saveFunction is called when page is unloaded
-        window.addEventListener("beforeunload", () => {
+        this.onBeforeUnload = () => {
             if (this.saveOnUnload) {
                 this.save()
             }
-        })
+        }
+        window.addEventListener("beforeunload", this.onBeforeUnload)
 
         this.view = new EditorView({
             state: state,
@@ -175,7 +176,7 @@ export class HeynoteEditor {
         })
     }
 
-    async save() {
+    async save(guarded = false) {
         if (!this.contentLoaded) {
             return
         }
@@ -187,7 +188,10 @@ export class HeynoteEditor {
         const diskContent = this.diskContent
         this.diskContent = content
         try {
-            await window.heynote.buffer.save(this.path, content)
+            const saved = await window.heynote.buffer.save(this.path, content, guarded ? diskContent : undefined)
+            if (guarded && saved === false && this.diskContent === content) {
+                this.diskContent = diskContent
+            }
         } catch (error) {
             if (this.diskContent === content) {
                 this.diskContent = diskContent
@@ -507,11 +511,13 @@ export class HeynoteEditor {
     }
 
     destroy(save=true) {
+        window.removeEventListener("beforeunload", this.onBeforeUnload)
+        this.cancelPendingSave()
         if (this.onChange) {
             window.heynote.buffer.removeOnChangeCallback(this.path, this.onChange)
         }
         if (save) {
-            this.save()
+            this.save(true).catch((error) => this.errorStore.addError(`Failed to save note: ${error.message}`))
         }
         this.view.destroy()
         window.heynote.buffer.close(this.path)
