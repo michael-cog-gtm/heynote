@@ -251,15 +251,20 @@ test("an occupied destination shows a conflict and refreshes the library", async
     expect(await storedBuffer(page, "planned.txt")).toContain("Keep this note")
 })
 
-for (const [step, storageKey] of [
+for (const [step, storageKey, hasExistingDirectory = true] of [
     ["archive folder metadata", "heynote-library-directories"],
     ["the Scratch reset", "heynote-library__scratch.txt"],
+    ["the Scratch reset in a fresh library", "heynote-library__scratch.txt", false],
 ]) {
     test(`a failed save of ${step} rolls back the archive and allows a retry`, async ({ page }) => {
         const app = new HeynotePage(page)
         await app.goto()
         await app.setContent("\n∞∞∞text\nKeep Scratch")
-        await page.evaluate(() => window.heynote.buffer.createDirectory("existing"))
+        if (hasExistingDirectory) {
+            await page.evaluate(() => window.heynote.buffer.createDirectory("existing"))
+        }
+        const directoriesBefore = await page.evaluate(() => localStorage.getItem("heynote-library-directories"))
+        expect(directoriesBefore).toBe(hasExistingDirectory ? '["existing"]' : null)
         const scratchBefore = await storedBuffer(page, "scratch.txt")
         const error = await page.evaluate(async failedKey => {
             const setItem = Storage.prototype.setItem
@@ -279,7 +284,8 @@ for (const [step, storageKey] of [
         }, storageKey)
         expect(error).toBe("QuotaExceededError")
         expect(await storedBuffer(page, "archive/saved.txt")).toBeNull()
-        expect(await page.evaluate(() => window.heynote.buffer.getDirectoryList())).toEqual(["existing"])
+        expect(await page.evaluate(() => window.heynote.buffer.getDirectoryList())).toEqual(hasExistingDirectory ? ["existing"] : [])
+        expect(await page.evaluate(() => localStorage.getItem("heynote-library-directories"))).toBe(directoriesBefore)
         expect(await storedBuffer(page, "scratch.txt")).toBe(scratchBefore)
         await expect(visibleEditor(page)).toContainText("Keep Scratch")
 
