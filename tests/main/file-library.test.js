@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { app, ipcMain } from "electron"
 
 import { SCRATCH_FILE_NAME } from "../../src/common/constants.js"
 
@@ -68,6 +69,37 @@ describe("FileLibrary", () => {
         await library.save("note.txt", "updated")
         const updated = fs.readFileSync(path.join(tmpDir, "note.txt"), "utf8")
         expect(updated).toBe("updated")
+    })
+
+    it("writes a closed note's pending save to disk before quitting", async () => {
+        const { FileLibrary, setCurrentFileLibrary, setupFileLibraryEventHandlers } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = "note.txt"
+        const fullPath = path.join(tmpDir, notePath)
+        await library.create(notePath, "original")
+        await library.load(notePath)
+        const { promise: writeGate, resolve: releaseWrite } = Promise.withResolvers()
+        const write = library.jetpack.write.bind(library.jetpack)
+        vi.spyOn(library.jetpack, "write").mockImplementationOnce(async (...args) => {
+            await writeGate
+            return write(...args)
+        })
+        setCurrentFileLibrary(library)
+        ipcMain.handle.mockClear()
+        app.quit.mockReset()
+        app.quit.mockImplementationOnce(() => {
+            expect(fs.readFileSync(fullPath, "utf8")).toBe("last edit")
+        })
+        setupFileLibraryEventHandlers()
+        const handlers = new Map(ipcMain.handle.mock.calls)
+        const save = handlers.get("buffer:save")(null, notePath, "last edit")
+        await handlers.get("buffer:close")(null, notePath)
+        const quit = handlers.get("buffer:saveAndQuit")(null, [])
+
+        releaseWrite()
+        await Promise.all([save, quit])
+
+        expect(app.quit).toHaveBeenCalledOnce()
     })
 
     it("moves and deletes notes", async () => {

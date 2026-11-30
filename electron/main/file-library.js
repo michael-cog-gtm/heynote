@@ -372,6 +372,8 @@ export function setCurrentFileLibrary(lib) {
 }
 
 export function setupFileLibraryEventHandlers() {
+    const pendingSaves = new Set()
+
     ipcMain.handle('buffer:load', async (event, path) => {
         //console.log("buffer:load", path)
         return await library.load(path)
@@ -379,7 +381,13 @@ export function setupFileLibraryEventHandlers() {
 
 
     ipcMain.handle('buffer:save', async (event, path, content) => {
-        return await library.save(path, content)
+        const save = library.save(path, content)
+        pendingSaves.add(save)
+        try {
+            return await save
+        } finally {
+            pendingSaves.delete(save)
+        }
     });
 
     ipcMain.handle('buffer:create', async (event, path, content) => {
@@ -408,6 +416,8 @@ export function setupFileLibraryEventHandlers() {
 
     ipcMain.handle('buffer:saveAndQuit', async (event, contents) => {
         library.stopWatcher()
+        // Closed tabs aren't included in the renderer's shutdown snapshot.
+        await Promise.allSettled(pendingSaves)
         for (const [path, content] of contents) {
             await library.save(path, content)
         }
