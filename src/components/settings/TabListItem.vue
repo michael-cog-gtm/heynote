@@ -27,10 +27,11 @@
                 background: #292929
         &.active
             background: var(--highlight-color)
-            color: #fff
+            color: #333
             cursor: default
             +dark-mode
                 // needed for specificity (to not be overridden by :hover in dark mode)
                 background: var(--highlight-color)
+                color: #fff
                 
 </style>

@@ -15,6 +15,35 @@ test("test open settings dialog", async ({ page }) => {
     await expect(page.locator("css=.overlay .settings .dialog")).toBeVisible()
 })
 
+test("selected settings category meets WCAG AA contrast in both themes", async ({ page }) => {
+    await heynotePage.goto()
+    await page.locator(".status-block.settings").click()
+    const dialog = page.locator(".settings .dialog")
+    const appearance = dialog.locator(".sidebar li.tab-appearance")
+    await appearance.click()
+
+    for (const theme of ["light", "dark"]) {
+        await dialog.locator("select.theme").selectOption(theme)
+        await expect(page.locator("html")).toHaveAttribute("theme", theme)
+        await expect(appearance).toHaveClass(/\bactive\b/)
+
+        const ratio = await appearance.evaluate((label) => {
+            const { color, backgroundColor } = getComputedStyle(label)
+            const luminance = (rgb) => {
+                const [r, g, b] = rgb.match(/\d+/g).map((channel) => {
+                    const value = Number(channel) / 255
+                    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+                })
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b
+            }
+            const foreground = luminance(color)
+            const background = luminance(backgroundColor)
+            return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+        })
+        expect(ratio, `${theme} selected category contrast`).toBeGreaterThanOrEqual(4.5)
+    }
+})
+
 test("test close settings dialog", async ({ page }) => {
     await heynotePage.goto()
     await page.locator("css=.status-block.settings").click()
