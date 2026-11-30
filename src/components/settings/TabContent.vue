@@ -11,7 +11,12 @@
 </script>
 
 <template>
-    <div :class="className">
+    <div
+        :class="className"
+        role="tabpanel"
+        :id="'settings-panel-' + tab"
+        :aria-labelledby="'settings-tab-' + tab"
+    >
         <slot></slot>
     </div>
 </template>

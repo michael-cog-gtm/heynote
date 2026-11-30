@@ -289,7 +289,7 @@
         class="container" 
         :class="{'tab-bar-visible':showTabBar, 'left-panel-visible': showLeftPanel}"
     >   
-        <div class="main-container">
+        <div class="main-container" :inert="showSettings">
             <LeftPanel v-if="showLeftPanel" />
             <div class="editor-container">
                 <TabBar v-if="showTabBar" />
@@ -307,6 +307,7 @@
         <StatusBar 
             :autoUpdate="settings.autoUpdate"
             :allowBetaVersions="settings.allowBetaVersions"
+            :inert="showSettings"
             @openBufferSelector="openBufferSelector"
             @openLanguageSelector="openLanguageSelector"
             @formatCurrentBlock="formatCurrentBlock"

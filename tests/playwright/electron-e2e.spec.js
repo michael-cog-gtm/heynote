@@ -210,4 +210,57 @@ test.describe('electron app', { tag: "@e2e" }, () => {
             return types.some((type) => type.startsWith("image/"))
         }).toBe(true)
     })
+
+    test('settings categories are keyboard reachable and Tab stays trapped in dialog', async () => {
+        await expect.poll(async () => (await heynotePage.getBlocks()).length).toBeGreaterThan(0)
+
+        await page.locator("css=.status-block.settings").click()
+        const dialog = page.locator("css=.overlay .settings .dialog")
+        await expect(dialog).toBeVisible()
+
+        const generalTab = page.locator(".settings .sidebar li.tab-general button[role='tab']")
+        const editingTab = page.locator(".settings .sidebar li.tab-editing button[role='tab']")
+        const appearanceTab = page.locator(".settings .sidebar li.tab-appearance button[role='tab']")
+        const closeButton = page.locator(".settings .bottom-bar .close")
+
+        await expect(generalTab).toBeFocused()
+
+        // Reach Editing with Tab + Enter
+        await page.keyboard.press("Tab")
+        await expect(editingTab).toBeFocused()
+        await page.keyboard.press("Enter")
+        await expect(page.locator(".settings .tab-content.tab-editing")).toBeVisible()
+
+        // Reach Appearance with ArrowDown
+        await page.keyboard.press("ArrowDown")
+        await expect(appearanceTab).toBeFocused()
+        await expect(page.locator(".settings .tab-content.tab-appearance")).toBeVisible()
+
+        // Shift+Tab wraps from first tab to Close, and Tab wraps back from Close to first tab
+        await page.keyboard.press("Home")
+        await expect(generalTab).toBeFocused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(closeButton).toBeFocused()
+        await page.keyboard.press("Tab")
+        await expect(generalTab).toBeFocused()
+
+        // Full Tab cycle stays inside the dialog (never escapes to background controls)
+        for (let i = 0; i < 40; i += 1) {
+            await page.keyboard.press("Tab")
+            const focusInfo = await page.evaluate(() => {
+                const dlg = document.querySelector(".overlay .settings .dialog")
+                const active = document.activeElement
+                return {
+                    inside: !!dlg && dlg.contains(active),
+                    tag: active?.tagName,
+                    cls: active?.className,
+                }
+            })
+            expect(focusInfo.inside, `Focus escaped dialog to ${focusInfo.tag}.${focusInfo.cls}`).toBe(true)
+        }
+
+        // Escape closes Settings
+        await page.keyboard.press("Escape")
+        await expect(dialog).not.toBeVisible()
+    })
 })

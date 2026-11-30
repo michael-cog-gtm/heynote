@@ -14,6 +14,15 @@
     const defaultFontSize = window.heynote.defaultFontSize
     const defaultDefaultBlockLanguage = "text"
     const defaultDefaultBlockLanguageAutoDetect = true
+    const SETTINGS_TABS = ["general", "editing", "appearance", "keyboard-bindings", "updates"]
+    const FOCUSABLE_SELECTOR = [
+        "a[href]",
+        "button:not([disabled])",
+        "input:not([disabled]):not([type='hidden'])",
+        "select:not([disabled])",
+        "textarea:not([disabled])",
+        "[tabindex]:not([tabindex='-1'])",
+    ].join(", ")
     
     export default {
         props: {
@@ -89,7 +98,10 @@
         },
 
         async mounted() {
-            window.addEventListener("keydown", this.onKeyDown);
+            window.addEventListener("keydown", this.onKeyDown)
+            this.$nextTick(() => {
+                this.focusActiveTab()
+            })
 
             this.appVersion = await window.heynote.getVersion()
 
@@ -117,7 +129,85 @@
             onKeyDown(event) {
                 if (event.key === "Escape" && !this.addKeyBindingDialogVisible) {
                     this.$emit("closeSettings")
+                } else if (event.key === "Tab") {
+                    this.handleTabKey(event)
                 }
+            },
+
+            getFocusableElements() {
+                const dialog = this.$refs.dialog
+                if (!dialog) {
+                    return []
+                }
+                const candidates = dialog.querySelectorAll(FOCUSABLE_SELECTOR)
+                return Array.from(candidates).filter((el) => {
+                    if (el.closest("[inert]")) {
+                        return false
+                    }
+                    const style = window.getComputedStyle(el)
+                    if (style.visibility === "hidden" || style.display === "none") {
+                        return false
+                    }
+                    return el.getClientRects().length > 0
+                })
+            },
+
+            handleTabKey(event) {
+                if (event.defaultPrevented) {
+                    return
+                }
+                const focusable = this.getFocusableElements()
+                if (focusable.length === 0) {
+                    event.preventDefault()
+                    return
+                }
+                const first = focusable[0]
+                const last = focusable[focusable.length - 1]
+                const activeIndex = focusable.indexOf(document.activeElement)
+
+                if (event.shiftKey) {
+                    if (activeIndex <= 0) {
+                        event.preventDefault()
+                        last.focus()
+                    }
+                } else {
+                    if (activeIndex === -1 || activeIndex >= focusable.length - 1) {
+                        event.preventDefault()
+                        first.focus()
+                    }
+                }
+            },
+
+            focusActiveTab() {
+                const button = this.$refs.sidebar?.querySelector(`li.tab-${this.activeTab} button`)
+                if (button) {
+                    button.focus()
+                } else {
+                    this.$refs.dialog?.focus()
+                }
+            },
+
+            selectTab(tab) {
+                this.activeTab = tab
+            },
+
+            navigateTab(currentTab, direction) {
+                const currentIndex = SETTINGS_TABS.indexOf(currentTab)
+                if (currentIndex === -1) {
+                    return
+                }
+                let nextIndex = currentIndex
+                if (direction === "first") {
+                    nextIndex = 0
+                } else if (direction === "last") {
+                    nextIndex = SETTINGS_TABS.length - 1
+                } else {
+                    nextIndex = (currentIndex + direction + SETTINGS_TABS.length) % SETTINGS_TABS.length
+                }
+                this.activeTab = SETTINGS_TABS[nextIndex]
+                this.$nextTick(() => {
+                    this.focusActiveTab()
+                })
             },
 
             updateSettings() {
@@ -183,40 +273,57 @@
 
 <template>
     <div class="settings">
-        <div class="dialog">
+        <div
+            class="dialog"
+            ref="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-dialog-title"
+            tabindex="-1"
+        >
             <div class="dialog-content">
-                <nav class="sidebar">
-                    <h1>Settings</h1>
-                    <ul>
+                <nav
+                    class="sidebar"
+                    ref="sidebar"
+                    aria-label="Settings categories"
+                    :inert="addKeyBindingDialogVisible"
+                >
+                    <h1 id="settings-dialog-title">Settings</h1>
+                    <ul role="tablist" aria-orientation="vertical">
                         <TabListItem 
                             name="General" 
                             tab="general" 
                             :activeTab="activeTab" 
-                            @click="activeTab = 'general'"
+                            @select="selectTab"
+                            @navigate="navigateTab('general', $event)"
                         />
                         <TabListItem 
                             name="Editing" 
                             tab="editing"
                             :activeTab="activeTab" 
-                            @click="activeTab = 'editing'"
+                            @select="selectTab"
+                            @navigate="navigateTab('editing', $event)"
                         />
                         <TabListItem 
                             name="Appearance" 
                             tab="appearance"
                             :activeTab="activeTab" 
-                            @click="activeTab = 'appearance'"
+                            @select="selectTab"
+                            @navigate="navigateTab('appearance', $event)"
                         />
                         <TabListItem 
                             name="Key Bindings" 
                             tab="keyboard-bindings" 
                             :activeTab="activeTab" 
-                            @click="activeTab = 'keyboard-bindings'"
+                            @select="selectTab"
+                            @navigate="navigateTab('keyboard-bindings', $event)"
                         />
                         <TabListItem 
                             :name="isWebApp ? 'Version' : 'Updates'" 
                             tab="updates" 
                             :activeTab="activeTab" 
-                            @click="activeTab = 'updates'"
+                            @select="selectTab"
+                            @navigate="navigateTab('updates', $event)"
                         />
                     </ul>
                 </nav>
@@ -497,7 +604,7 @@
                     </TabContent>
 
                     <TabContent tab="keyboard-bindings" :activeTab="activeTab">
-                        <div class="row">
+                        <div class="row" :inert="addKeyBindingDialogVisible">
                             <div class="entry">
                                 <h2>Keymap</h2>
                                 <select v-model="keymap" @change="updateSettings" class="keymap">
