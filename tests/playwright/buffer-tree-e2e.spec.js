@@ -126,6 +126,25 @@ test.describe("buffer tree folder e2e", { tag: "@e2e" }, () => {
         await expect(page.locator(".buffer-tree .folder", { hasText: "alpha" })).toBeVisible()
     })
 
+    test("reloads an open note in a folder after an external edit", async () => {
+        const folder = path.join(userDataDir, "notes", "work")
+        const notePath = path.join(folder, "note.txt")
+        const noteHeader = '{"formatVersion":"2.0.0","name":"Folder note"}\n∞∞∞text-a;created=2026-01-01T00:00:00.000Z\n'
+        await fs.mkdir(folder)
+        await fs.writeFile(notePath, noteHeader + "Original content")
+
+        await ensureLeftPanelVisible()
+        await page.waitForFunction(() => Boolean(window._heynote_buffer_tree))
+        await page.evaluate(() => window._heynote_buffer_tree.updateBuffers())
+        await page.getByRole("treeitem", { name: "work", exact: true }).click()
+        await page.getByRole("treeitem", { name: "Folder note", exact: true }).click()
+        const editor = page.locator(".cm-content:visible")
+        await expect(editor).toContainText("Original content")
+
+        await fs.writeFile(notePath, noteHeader + "Edited outside Heynote")
+        await expect(editor).toContainText("Edited outside Heynote")
+    })
+
     test("deletes empty folder from buffer-tree flow", async () => {
         await ensureLeftPanelVisible()
 
