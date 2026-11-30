@@ -45,6 +45,7 @@ describe("FileLibrary", () => {
     })
 
     afterEach(() => {
+        vi.restoreAllMocks()
         if (library) {
             library.close()
             library = null
@@ -86,6 +87,54 @@ describe("FileLibrary", () => {
         expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
         await library.save("note.txt", "local edit")
         expect(fs.existsSync(notePath)).toBe(false)
+    })
+
+    function afterReadingNote(notePath, action) {
+        const fullPath = fs.realpathSync(notePath)
+        const open = fs.promises.open
+        vi.spyOn(fs.promises, "open").mockImplementation(async (filePath, ...options) => {
+            const handle = await open(filePath, ...options)
+            if (filePath === fullPath) {
+                const readFile = handle.readFile.bind(handle)
+                vi.spyOn(handle, "readFile").mockImplementationOnce(async (...args) => {
+                    const content = await readFile(...args)
+                    await action()
+                    return content
+                })
+            }
+            return handle
+        })
+    }
+
+    it("skips a close save if the note is replaced while reading the old version", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        const replacement = path.join(tmpDir, "replacement.txt")
+        await library.create("note.txt", "original")
+        const original = await library.load("note.txt")
+        fs.writeFileSync(replacement, "synced edit")
+        afterReadingNote(notePath, () => fs.renameSync(replacement, notePath))
+
+        expect(await library.saveForWindowClose("note.txt", "local edit", original)).toBe(false)
+        expect(fs.readFileSync(notePath, "utf8")).toBe("synced edit")
+    })
+
+    it("never publishes a stale refresh after autosave replaces the note", async () => {
+        const { FileLibrary } = await loadFileLibrary()
+        library = new FileLibrary(tmpDir, {})
+        const notePath = path.join(tmpDir, "note.txt")
+        await library.create("note.txt", "original")
+        await library.load("note.txt")
+        fs.writeFileSync(notePath, "older disk edit")
+        const publish = vi.fn(() => true)
+        afterReadingNote(notePath, () => library.save("note.txt", "new autosave"))
+
+        expect(await library.files["note.txt"].loadIfChanged(publish)).toBeNull()
+        expect(publish).not.toHaveBeenCalled()
+        vi.restoreAllMocks()
+        expect(await library.files["note.txt"].loadIfChanged()).toBeNull()
+        expect(fs.readFileSync(notePath, "utf8")).toBe("new autosave")
     })
 
     it.skipIf(process.platform === "win32")("rejects non-regular notes without reading them", async () => {

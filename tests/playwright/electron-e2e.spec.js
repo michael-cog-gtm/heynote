@@ -2,7 +2,7 @@ import { test, expect, _electron as electron } from '@playwright/test'
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { FileLibrary } from '../../electron/main/file-library'
 
 import { HeynotePage } from "./test-utils.js"
@@ -12,6 +12,7 @@ import { NoteFormat } from "../../src/common/note-format.js"
 
 const macOnlyTest = process.platform === "darwin" ? test : test.skip
 const windowsAndLinuxTest = ["win32", "linux"].includes(process.platform) ? test : test.skip
+const unixOnlyTest = ["darwin", "linux"].includes(process.platform) ? test : test.skip
 
 
 async function ensureElectronBuild() {
@@ -257,14 +258,22 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         }))).toEqual({ windowVisible: false, dockVisible: true })
         expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
         expect(await fs.readFile(syncedPath, "utf8")).toBe(syncedContent)
-        await fs.appendFile(scratchPath, " Watched while hidden")
-        await expect.poll(() => heynotePage.getContent()).toContain("Watched while hidden")
+        const externalEdit = " External edit while hidden"
+        await fs.appendFile(scratchPath, externalEdit)
+        await electronApp.evaluate(async ({ BrowserWindow }) => {
+            const window = BrowserWindow.getAllWindows()[0]
+            for (const listener of window.listeners("focus")) {
+                await listener.call(window)
+            }
+        })
+        expect(await heynotePage.getContent()).not.toContain(externalEdit)
 
         await electronApp.evaluate(({ app }) => app.emit("activate", {}, true))
         await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => (
             BrowserWindow.getAllWindows()[0]?.isVisible()
         ))).toBe(true)
         expect(await heynotePage.getContent()).toContain("Saved by window close")
+        await expect.poll(() => heynotePage.getContent()).toContain(externalEdit)
 
         await setUnsavedScratchContent("Saved by explicit quit")
         await electronApp.close()
@@ -280,6 +289,38 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         ])
         electronApp = null
         expect(await fs.readFile(scratchPath, "utf8")).toContain("Saved by window close")
+    })
+
+    unixOnlyTest("warns and keeps dirty edits when a cached note is no longer a regular file", async () => {
+        const original = "\n∞∞∞text\nOriginal text"
+        const notePath = await cacheNote("folder/replaced.txt", original)
+        await page.evaluate(() => {
+            const editor = window._heynote_editor
+            return editor.setContent(editor.getContent() + " unsaved edit")
+        })
+        await electronApp.evaluate(({ dialog }) => {
+            dialog.showMessageBox = async (window, options) => {
+                process.closeWarning = options
+                return { response: 0 }
+            }
+        })
+        const fifoPath = path.join(tmpRoot, "fifo")
+        execFileSync("mkfifo", [fifoPath])
+        await fs.rename(fifoPath, notePath)
+        try {
+            await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+            await expect.poll(() => electronApp.evaluate(() => process.closeWarning)).toMatchObject({
+                detail: expect.stringContaining("folder/replaced.txt"),
+                buttons: ["Keep Heynote Open", process.platform === "darwin" ? "Close Anyway" : "Quit Without Saving"],
+            })
+            await expect.poll(() => page.evaluate(() => window._heynote_editor.saveOnUnload)).toBe(true)
+            expect(await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(true)
+            expect(await heynotePage.getContent()).toContain("Original text unsaved edit")
+            expect((await fs.stat(notePath)).isFIFO()).toBe(true)
+        } finally {
+            await fs.unlink(notePath)
+            await fs.writeFile(notePath, original)
+        }
     })
 
     for (const trigger of ["Quit", "window close"]) {

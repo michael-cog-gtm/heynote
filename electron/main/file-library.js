@@ -9,7 +9,7 @@ import * as mimetypes from "mime-types"
 import CONFIG from "../config"
 import { SCRATCH_FILE_NAME, IMAGE_MIME_TYPES } from "../../src/common/constants"
 import { NoteFormat } from "../../src/common/note-format"
-import { isDev } from '../detect-platform';
+import { isDev, isMac } from '../detect-platform';
 import { initialContent, initialDevContent } from '../initial-content'
 import { getImgReferences } from "./ripgrep.js"
 
@@ -31,6 +31,12 @@ function requireRegularNote(stats, path) {
     if (!stats.isFile()) {
         throw Object.assign(new Error(`Not a regular note file: ${path}`), { code: "ERR_NOTE_NOT_REGULAR" })
     }
+    return stats
+}
+
+function sameNoteVersion(a, b) {
+    return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+        a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 }
 
 async function readNoteMetadata(filePath) {
@@ -66,7 +72,7 @@ export class FileLibrary {
         this.watcher = null;
         this.contentSaved = false
         this.onChangeCallback = null
-        this._onWindowFocus = null
+        this._refreshOpenNotes = null
 
         // create scratch.txt if it doesn't exist
         if (!this.jetpack.exists(SCRATCH_FILE_NAME)) {
@@ -104,11 +110,11 @@ export class FileLibrary {
         if (!buffer) {
             return false
         }
-        const currentContent = await buffer.read()
-        if (currentContent === undefined || currentContent !== diskContent) {
+        const snapshot = await buffer.read()
+        if (!snapshot || snapshot.content !== diskContent) {
             return false
         }
-        return await buffer.save(content)
+        return await buffer.save(content, snapshot.stats)
     }
 
     async create(path, content) {
@@ -206,6 +212,19 @@ export class FileLibrary {
 
     setupWatcher() {
         if (!this.watcher) {
+            const canPublish = () => !isMac || this.win.isVisible()
+            const refresh = async (path, buffer) => {
+                if (canPublish()) {
+                    await buffer.loadIfChanged((content) => {
+                        if (!this.watcher || !canPublish() || this.files[path] !== buffer) {
+                            return false
+                        }
+                        this.win.webContents.send("buffer:change", path, content)
+                        return true
+                    })
+                }
+            }
+
             this.watcher = fs.watch(
                 this.basePath, 
                 {
@@ -217,10 +236,7 @@ export class FileLibrary {
                     //console.log("File changed", eventType, changedPath)
                     for (const [path, buffer] of Object.entries(this.files)) {
                         if (changedPath === basename(path)) {
-                            const content = await buffer.loadIfChanged()
-                            if (content !== null) {
-                                this.win.webContents.send("buffer:change", path, content)
-                            }
+                            await refresh(path, buffer)
                         }
                     }
                 }
@@ -228,15 +244,15 @@ export class FileLibrary {
             
             // fs.watch() is unreliable in some cases, e.g. OneDrive on Windows. Therefor we'll load the open buffer files 
             // and check for changes when the window gets focus.
-            this._onWindowFocus = async (event) => {
+            this._refreshOpenNotes = async () => {
                 for (const [path, buffer] of Object.entries(this.files)) {
-                    const content = await buffer.loadIfChanged()
-                    if (content !== null) {
-                        this.win.webContents.send("buffer:change", path, content)
-                    }
+                    await refresh(path, buffer)
                 }
             }
-            this.win.on("focus", this._onWindowFocus)
+            this.win.on("focus", this._refreshOpenNotes)
+            if (isMac) {
+                this.win.on("show", this._refreshOpenNotes)
+            }
         }
     }
 
@@ -258,9 +274,12 @@ export class FileLibrary {
             this.watcher.close()
             this.watcher = null
         }
-        if (this._onWindowFocus) {
-            this.win.off("focus", this._onWindowFocus)
-            this._onWindowFocus = null
+        if (this._refreshOpenNotes) {
+            this.win.off("focus", this._refreshOpenNotes)
+            if (isMac) {
+                this.win.off("show", this._refreshOpenNotes)
+            }
+            this._refreshOpenNotes = null
         }
     }
 
@@ -350,8 +369,9 @@ export class NoteBuffer {
             requireRegularNote(await fs.promises.stat(this.fullPath), this.fullPath)
             const file = await fs.promises.open(this.fullPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
             try {
-                requireRegularNote(await file.stat(), this.fullPath)
-                return await file.readFile("utf8")
+                const stats = requireRegularNote(await file.stat({ bigint: true }), this.fullPath)
+                const content = await file.readFile("utf8")
+                return { stats, content }
             } finally {
                 await file.close()
             }
@@ -368,37 +388,41 @@ export class NoteBuffer {
      * _lastKnownContent will be out of sync. If you just want to read the content, use read() instead.
      */
     async load() {
-        const content = await this.read()
+        const content = (await this.read())?.content
         this._lastKnownContent = content
         return content
     }
 
     /**
-     * loadIfChanged() will only return the content if it has changed since the last time it was loaded.
-     * If content is returned, the note buffer must be updated with the new content in order to keep the
-     * _lastKnownContent in sync.
+     * Publish a changed snapshot synchronously, before another save can replace it.
+     * A publisher that returns false leaves the change pending for the next refresh.
      */
-    async loadIfChanged() {
-        let content
+    async loadIfChanged(publish = () => true) {
         try {
-            content = await this.read()
-        } catch (error) {
-            if (isUnreadableNote(error)) {
-                return null
+            const snapshot = await this.read()
+            if (snapshot && this._lastKnownContent !== snapshot.content &&
+                sameNoteVersion(snapshot.stats, this.stat()) && publish(snapshot.content)) {
+                this._lastKnownContent = snapshot.content
+                return snapshot.content
             }
-            throw error
-        }
-        // if the file was removed (e.g. during an atomic save) the content will be undefined
-        if (content !== undefined && this._lastKnownContent !== content) {
-            this._lastKnownContent = content
-            return content
+        } catch (error) {
+            if (!isMissingNote(error) && !isUnreadableNote(error)) {
+                throw error
+            }
         }
         return null
     }
 
-    async save(content) {
+    stat() {
+        return requireRegularNote(fs.statSync(this.fullPath, { bigint: true }), this.fullPath)
+    }
+
+    async save(content, expectedStats) {
         try {
-            requireRegularNote(fs.statSync(this.fullPath), this.fullPath)
+            const stats = this.stat()
+            if (expectedStats && !sameNoteVersion(expectedStats, stats)) {
+                return false
+            }
         } catch (error) {
             if (isMissingNote(error)) {
                 return false
