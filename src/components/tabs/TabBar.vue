@@ -120,6 +120,7 @@
                 <button 
                     @click="openBufferSelector"
                     class="add-tab"
+                    aria-label="Open Buffer"
                     tabindex="-1"
                 ></button>
             </div>

@@ -170,6 +170,7 @@ test("close tab via keyboard shortcut", async ({ page }) => {
 })
 
 test("open new tab via add button", async ({ page }) => {
+    await expect(page.getByRole("button", { name: "Open Buffer", exact: true })).toBeVisible()
     await createBuffer(page, 'New Tab')
     expect(await page.locator('.tab-item').count()).toBe(4)
 })

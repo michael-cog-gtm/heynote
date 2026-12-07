@@ -52,3 +52,37 @@ test("test load editor without fold gutter", async({ page }) => {
     await expect.poll(async () => heynotePage.getBlockContent(0)).toBe("hejsan")
     await expect(page.locator(".cm-foldGutter")).toHaveCount(0)
 })
+
+test("Settings fields expose their accessible names", async ({ page }) => {
+    await heynotePage.goto()
+    await page.locator(".status-block.settings").click()
+    const sidebar = page.locator(".settings .sidebar")
+
+    await sidebar.getByText("Editing", { exact: true }).click()
+    for (const name of ["Tab Size", "Indent Using", "Default Block Language"]) {
+        await expect(page.getByRole("combobox", { name, exact: true })).toBeVisible()
+    }
+
+    await sidebar.getByText("Appearance", { exact: true }).click()
+    for (const name of ["Color Theme", "Font Family", "Font Size", "Cursor Blink Rate"]) {
+        await expect(page.getByRole("combobox", { name, exact: true })).toBeVisible()
+    }
+
+    await sidebar.getByText("Key Bindings", { exact: true }).click()
+    await expect(page.getByRole("combobox", { name: "Keymap", exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Add Keybinding", exact: true }).click()
+    await expect(page.getByRole("textbox", { name: "Key", exact: true })).toBeVisible()
+    await expect(page.getByRole("combobox", { name: "Command", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Show commands", exact: true })).toBeVisible()
+})
+
+test("the macOS Emacs Meta Key field exposes its accessible name", async ({ page }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, "platform", { value: "MacIntel" })
+    })
+    await heynotePage.goto()
+    await page.locator(".status-block.settings").click()
+    await page.locator(".settings .sidebar").getByText("Key Bindings", { exact: true }).click()
+    await page.getByRole("combobox", { name: "Keymap", exact: true }).selectOption("emacs")
+    await expect(page.getByRole("combobox", { name: "Meta Key", exact: true })).toBeVisible()
+})

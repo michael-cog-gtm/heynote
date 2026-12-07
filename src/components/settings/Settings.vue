@@ -224,7 +224,7 @@
                     <TabContent tab="general" :activeTab="activeTab">
                         <div class="row" v-if="!isWebApp">
                             <div class="entry">
-                                <h2>Global Keyboard Shortcut</h2>
+                                <h2 id="settings-global-hotkey-label">Global Keyboard Shortcut</h2>
                                 <label class="keyboard-shortcut-label">
                                     <input 
                                         type="checkbox" 
@@ -235,6 +235,7 @@
                                 </label>
                                 
                                 <KeyboardHotkey 
+                                    labelled-by="settings-global-hotkey-label"
                                     :disabled="!enableGlobalHotkey"
                                     v-model="globalHotkey"
                                     @change="updateSettings"
@@ -330,8 +331,8 @@
                         </div>
                         <div class="row">
                             <div class="entry">
-                                <h2>Tab Size</h2>
-                                <select v-model="tabSize" @change="updateSettings" class="tab-size">
+                                <h2 id="settings-tab-size-label">Tab Size</h2>
+                                <select v-model="tabSize" @change="updateSettings" class="tab-size" aria-labelledby="settings-tab-size-label">
                                     <option
                                         v-for="size in [1, 2, 3, 4, 5, 6, 7, 8]"
                                         :key="size"
@@ -341,8 +342,8 @@
                                 </select>
                             </div>
                             <div class="entry">
-                                <h2>Indent Using</h2>
-                                <select v-model="indentType" @change="updateSettings" class="indent-type">
+                                <h2 id="settings-indent-type-label">Indent Using</h2>
+                                <select v-model="indentType" @change="updateSettings" class="indent-type" aria-labelledby="settings-indent-type-label">
                                     <option value="space" :selected="indentType === 'space'">Spaces</option>
                                     <option value="tab" :selected="indentType === 'tab'">Tabs</option>
                                 </select>
@@ -350,8 +351,8 @@
                         </div>
                         <div class="row">
                             <div class="entry">
-                                <h2>Default Block Language</h2>
-                                <select v-model="defaultBlockLanguage" @change="updateSettings" class="block-language">
+                                <h2 id="settings-block-language-label">Default Block Language</h2>
+                                <select v-model="defaultBlockLanguage" @change="updateSettings" class="block-language" aria-labelledby="settings-block-language-label">
                                     <template v-for="lang in languageOptions" :key="lang.value">
                                         <option :selected="lang.value === defaultBlockLanguage" :value="lang.value">{{ lang.name }}</option>
                                     </template>
@@ -372,8 +373,8 @@
                     <TabContent tab="appearance" :activeTab="activeTab">
                         <div class="row">
                             <div class="entry">
-                                <h2>Color Theme</h2>
-                                <select v-model="theme" @change="updateSettings" class="theme">
+                                <h2 id="settings-theme-label">Color Theme</h2>
+                                <select v-model="theme" @change="updateSettings" class="theme" aria-labelledby="settings-theme-label">
                                     <option :selected="theme === 'system'" value="system">System</option>
                                     <option :selected="theme === 'light'" value="light">Light</option>
                                     <option :selected="theme === 'dark'" value="dark">Dark</option>
@@ -422,8 +423,8 @@
                         </div>
                         <div class="row font-settings">
                             <div class="entry">
-                                <h2>Font Family</h2>
-                                <select v-model="fontFamily" @change="updateSettings" class="font-family">
+                                <h2 id="settings-font-family-label">Font Family</h2>
+                                <select v-model="fontFamily" @change="updateSettings" class="font-family" aria-labelledby="settings-font-family-label">
                                     <option
                                         v-for="[font, label] in systemFonts"
                                         :selected="font === fontFamily"
@@ -432,8 +433,8 @@
                                 </select>
                             </div>
                             <div class="entry">
-                                <h2>Font Size</h2>
-                                <select v-model="fontSize" @change="updateSettings" class="font-size">
+                                <h2 id="settings-font-size-label">Font Size</h2>
+                                <select v-model="fontSize" @change="updateSettings" class="font-size" aria-labelledby="settings-font-size-label">
                                     <option
                                         v-for="size in [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
                                         :selected="size === fontSize"
@@ -444,8 +445,8 @@
                         </div>
                         <div class="row">
                             <div class="entry">
-                                <h2>Cursor Blink Rate</h2>
-                                <select v-model.number="cursorBlinkRate" @change="updateSettings" class="cursor-blink-rate">
+                                <h2 id="settings-cursor-blink-rate-label">Cursor Blink Rate</h2>
+                                <select v-model.number="cursorBlinkRate" @change="updateSettings" class="cursor-blink-rate" aria-labelledby="settings-cursor-blink-rate-label">
                                     <option :value="0">Off</option>
                                     <option :value="250">250 ms</option>
                                     <option :value="500">500 ms</option>
@@ -499,16 +500,16 @@
                     <TabContent tab="keyboard-bindings" :activeTab="activeTab">
                         <div class="row">
                             <div class="entry">
-                                <h2>Keymap</h2>
-                                <select v-model="keymap" @change="updateSettings" class="keymap">
+                                <h2 id="settings-keymap-label">Keymap</h2>
+                                <select v-model="keymap" @change="updateSettings" class="keymap" aria-labelledby="settings-keymap-label">
                                     <template v-for="km in keymaps" :key="km.value">
                                         <option :selected="km.value === keymap" :value="km.value">{{ km.name }}</option>
                                     </template>
                                 </select>
                             </div>
                             <div class="entry" v-if="keymap === 'emacs' && isMac">
-                                <h2>Meta Key</h2>
-                                <select v-model="metaKey" @change="updateSettings" class="metaKey">
+                                <h2 id="settings-meta-key-label">Meta Key</h2>
+                                <select v-model="metaKey" @change="updateSettings" class="metaKey" aria-labelledby="settings-meta-key-label">
                                     <option :selected="metaKey === 'meta'" value="meta">Command</option>
                                     <option :selected="metaKey === 'alt'" value="alt">Option</option>
                                 </select>
