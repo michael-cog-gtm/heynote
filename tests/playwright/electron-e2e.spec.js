@@ -132,6 +132,17 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(notesDir.startsWith(userDataDir)).toBe(true)
     })
 
+    test("opens fresh Scratch at the welcome heading", async () => {
+        expect(await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize())).toEqual([940, 720])
+        await page.waitForFunction(() => window._heynote_editor?.contentLoaded)
+
+        const editor = page.locator(".cm-editor")
+        await expect(editor.getByText("Welcome to Heynote! 👋", { exact: true })).toBeInViewport({ ratio: 1 })
+        await expect(editor.getByText("Add new block below the current block")).toBeInViewport({ ratio: 1 })
+        await expect(editor.getByText("Add new block before the current block")).toBeInViewport({ ratio: 1 })
+        expect(await editor.locator(".cm-scroller").evaluate(scroller => scroller.scrollTop)).toBe(0)
+    })
+
     test('buffer is saved to disk', async () => {
         //heynotePage.goto()
         //await page.waitForTimeout(3000)
