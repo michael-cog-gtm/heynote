@@ -132,6 +132,11 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(notesDir.startsWith(userDataDir)).toBe(true)
     })
 
+    test('the Global Hotkey picker exposes its accessible name', async () => {
+        await page.locator(".status-block.settings").click()
+        await expect(page.getByRole("combobox", { name: "Global Keyboard Shortcut", exact: true })).toBeVisible()
+    })
+
     test('buffer is saved to disk', async () => {
         //heynotePage.goto()
         //await page.waitForTimeout(3000)

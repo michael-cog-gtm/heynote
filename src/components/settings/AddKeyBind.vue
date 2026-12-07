@@ -89,8 +89,9 @@
                 <h3>Add key binding</h3>
                 <div class="form">
                     <div class="field">
-                        <label>Key</label>
+                        <label for="keybinding-key">Key</label>
                         <RecordKeyInput 
+                            id="keybinding-key"
                             v-model="key" 
                             @enter="focusCommandSelector"
                             @close="$emit('close')"
@@ -98,9 +99,11 @@
                         />
                     </div>
                     <div class="field command-field">
-                        <label>Command</label>
+                        <label for="keybinding-command">Command</label>
                         <AutoComplete
+                            input-id="keybinding-command"
                             dropdown
+                            :pt="{ dropdown: { 'aria-label': 'Show commands' } }"
                             forceSelection
                             v-model="command"
                             :suggestions="commandSuggestions"

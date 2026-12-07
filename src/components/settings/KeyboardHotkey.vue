@@ -2,6 +2,7 @@
     export default {
         props: [
             "disabled",
+            "labelledBy",
             "modelValue",
         ],
         emits: ["update:modelValue"],
@@ -148,7 +149,7 @@
             <input type="checkbox" v-model="super" @change="onChange" />
             <span  class="text">Win</span>
         </label>
-        <select v-model="key" @change="onChange">
+        <select v-model="key" @change="onChange" :aria-labelledby="labelledBy">
             <option v-for="k in keys" :key="k" :value="k">{{ k }}</option>
         </select>
     </div>
