@@ -100,6 +100,7 @@ const template = [
             changeBufferMenuItem,
             {
                 label: 'Settings',
+                accelerator: 'Control+,',
                 click: (menuItem, window, event) => {
                     window?.webContents.send(OPEN_SETTINGS_EVENT)
                 },

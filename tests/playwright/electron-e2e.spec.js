@@ -132,6 +132,19 @@ test.describe('electron app', { tag: "@e2e" }, () => {
         expect(notesDir.startsWith(userDataDir)).toBe(true)
     })
 
+    test('registers the platform Settings menu shortcut', async () => {
+        await expect(page.locator(".cm-content")).toBeVisible()
+
+        const accelerators = await electronApp.evaluate(({ Menu }) =>
+            Menu.getApplicationMenu().items
+                .flatMap(item => item.submenu?.items ?? [])
+                .filter(item => item.label === 'Settings')
+                .map(item => item.accelerator)
+        )
+
+        expect(accelerators).toEqual([process.platform === 'darwin' ? 'Command+,' : 'Control+,'])
+    })
+
     test('buffer is saved to disk', async () => {
         //heynotePage.goto()
         //await page.waitForTimeout(3000)
