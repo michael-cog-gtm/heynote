@@ -8,6 +8,9 @@ import {
 } from "@/src/common/constants"
 import { isLibrarySearchQueryLongEnough } from "@/src/common/library-search-query.js"
 
+const REFRESH_DELAY = 100
+let refreshTimer = null
+
 const defaultLibrarySearchSettings = {
     caseSensitive: false,
     wholeWord: false,
@@ -34,6 +37,12 @@ export const useSearchStore = defineStore("search", {
             pendingMatches: [],
             flushScheduled: false,
             selectedResultRow: null,
+            panelActive: false,
+            // A refresh reruns the current query in the background and swaps the
+            // results in when it finishes, so the visible list never flashes empty.
+            refreshSearchId: null,
+            stagedResults: [],
+            stagedResultBufferIndex: {},
         }
     },
 
@@ -54,6 +63,7 @@ export const useSearchStore = defineStore("search", {
                     return
                 }
                 this.flushPendingMatches()
+                this.commitRefresh()
                 this.searching = false
             })
             window.heynote.mainProcess.on(LIBRARY_SEARCH_ERROR, (event, payload) => {
@@ -61,6 +71,7 @@ export const useSearchStore = defineStore("search", {
                     return
                 }
                 this.flushPendingMatches()
+                this.commitRefresh()
                 this.searching = false
                 this.error = payload.message || "Search failed"
             })
@@ -99,16 +110,19 @@ export const useSearchStore = defineStore("search", {
         // Insert one match into the grouped result structure used by the tree UI.
         // Each buffer gets one top-level result item containing all its row matches.
         addMatch(match) {
-            let resultIndex = this.resultBufferIndex[match.buffer]
+            const refreshing = match.searchId === this.refreshSearchId
+            const results = refreshing ? this.stagedResults : this.results
+            const bufferIndex = refreshing ? this.stagedResultBufferIndex : this.resultBufferIndex
+            let resultIndex = bufferIndex[match.buffer]
             if (resultIndex === undefined) {
-                resultIndex = this.results.length
-                this.resultBufferIndex[match.buffer] = resultIndex
-                this.results.push({
+                resultIndex = results.length
+                bufferIndex[match.buffer] = resultIndex
+                results.push({
                     buffer: match.buffer,
                     matches: [],
                 })
             }
-            this.results[resultIndex].matches.push({
+            results[resultIndex].matches.push({
                 line: match.line,
                 displayLine: match.displayLine,
                 lineNumber: match.lineNumber,
@@ -139,6 +153,7 @@ export const useSearchStore = defineStore("search", {
 
         search(query) {
             this.initializeSearchListeners()
+            this.clearScheduledRefresh()
             this.query = query
             this.searchId++
             this.results = []
@@ -146,6 +161,7 @@ export const useSearchStore = defineStore("search", {
             this.pendingMatches = []
             this.selectedResultRow = null
             this.error = null
+            this.resetRefresh()
 
             if (!isLibrarySearchQueryLongEnough(query)) {
                 this.searching = false
@@ -153,11 +169,99 @@ export const useSearchStore = defineStore("search", {
                 return
             }
 
+            this.startSearch()
+        },
+
+        setPanelActive(active) {
+            this.panelActive = active
+            if (!active) {
+                this.clearScheduledRefresh()
+            }
+        },
+
+        // Called after notes are written, moved or deleted from within the app, so
+        // that an open Workspace Search does not keep showing stale previews.
+        scheduleRefresh() {
+            if (!this.panelActive || !isLibrarySearchQueryLongEnough(this.query)) {
+                return
+            }
+            this.clearScheduledRefresh()
+            refreshTimer = setTimeout(() => {
+                refreshTimer = null
+                this.refresh()
+            }, REFRESH_DELAY)
+        },
+
+        clearScheduledRefresh() {
+            if (refreshTimer !== null) {
+                clearTimeout(refreshTimer)
+                refreshTimer = null
+            }
+        },
+
+        refresh() {
+            if (!this.panelActive || !isLibrarySearchQueryLongEnough(this.query)) {
+                return
+            }
+            this.initializeSearchListeners()
+            this.searchId++
+            this.pendingMatches = []
+            this.refreshSearchId = this.searchId
+            this.stagedResults = []
+            this.stagedResultBufferIndex = {}
+            this.startSearch()
+        },
+
+        resetRefresh() {
+            this.refreshSearchId = null
+            this.stagedResults = []
+            this.stagedResultBufferIndex = {}
+        },
+
+        commitRefresh() {
+            if (this.refreshSearchId !== this.searchId) {
+                return
+            }
+            this.results = this.stagedResults
+            this.resultBufferIndex = this.stagedResultBufferIndex
+            this.error = null
+            this.selectedResultRow = this.findRefreshedSelection(this.selectedResultRow)
+            this.resetRefresh()
+        },
+
+        // Keep the selected row selected across a refresh when it still exists,
+        // following a match whose line text changed or moved within its note.
+        findRefreshedSelection(row) {
+            if (!row) {
+                return null
+            }
+            const result = this.results[this.resultBufferIndex[row.buffer]]
+            if (!result) {
+                return null
+            }
+            if (row.type === "buffer") {
+                return row
+            }
+            const match = result.matches.find((m) => m.lineNumber === row.lineNumber && m.line === row.line) ||
+                result.matches.find((m) => m.line === row.line) ||
+                result.matches.find((m) => m.lineNumber === row.lineNumber)
+            if (!match) {
+                return null
+            }
+            return {
+                type: "match",
+                buffer: row.buffer,
+                lineNumber: match.lineNumber,
+                line: match.line,
+            }
+        },
+
+        startSearch() {
             const searchId = this.searchId
             this.searching = true
             Promise.resolve(window.heynote.mainProcess.invoke(LIBRARY_SEARCH_START, {
                 searchId,
-                query,
+                query: this.query,
                 caseSensitive: this.caseSensitive,
                 wholeWord: this.wholeWord,
                 regexp: this.regexp,
@@ -167,10 +271,13 @@ export const useSearchStore = defineStore("search", {
                 }
                 this.searching = false
                 this.error = error.message || "Search failed"
+                this.resetRefresh()
             })
         },
 
         cancelActiveSearch() {
+            this.clearScheduledRefresh()
+            this.resetRefresh()
             this.searchId++
             this.searching = false
             this.pendingMatches = []

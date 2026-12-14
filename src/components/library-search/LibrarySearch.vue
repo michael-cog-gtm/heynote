@@ -22,11 +22,13 @@
 
         mounted() {
             this.searchStore.initializeSearchListeners()
+            this.searchStore.setPanelActive(true)
             this.query = this.searchStore.query
             this.focusInput()
         },
 
         beforeUnmount() {
+            this.searchStore.setPanelActive(false)
             this.searchStore.cancelActiveSearch()
         },
 
