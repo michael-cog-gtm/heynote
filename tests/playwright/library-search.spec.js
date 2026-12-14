@@ -251,6 +251,102 @@ test.describe("library search", () => {
         await expect(rows.nth(1)).toHaveClass(/match/)
     })
 
+    test("refreshes result previews after the matched note is edited and saved", async ({ page }) => {
+        const input = page.locator(".search-container input.search-query")
+        await input.fill("needle")
+        await expect(page.locator(".result-summary")).toContainText("3 results in 2 buffers")
+
+        const match = page.locator(".result-container .match", { hasText: "second needle match" })
+        await match.click()
+        await expect(match).toHaveClass(/selected/)
+
+        await page.evaluate(() => {
+            const view = window._heynote_editor.view
+            const from = view.state.doc.toString().indexOf("second needle match")
+            view.dispatch({ changes: { from, to: from + "second needle match".length, insert: "second needle refreshed" } })
+        })
+        await new HeynotePage(page).waitForContentSaved()
+
+        const refreshedMatch = page.locator(".result-container .match", { hasText: "second needle refreshed" })
+        await expect(refreshedMatch).toHaveCount(1)
+        await expect(page.locator(".result-container .match", { hasText: "second needle match" })).toHaveCount(0)
+        await expect(refreshedMatch).toHaveClass(/selected/)
+        await expect(page.locator(".result-summary")).toContainText("3 results in 2 buffers")
+        await expect(input).toHaveValue("needle")
+    })
+
+    test("keeps the edited duplicate match selected instead of jumping to an unchanged copy", async ({ page }) => {
+        const input = page.locator(".search-container input.search-query")
+        await input.fill("needle")
+        await expect(page.locator(".result-summary")).toContainText("3 results in 2 buffers")
+        const heynotePage = new HeynotePage(page)
+
+        await page.evaluate(() => {
+            const view = window._heynote_editor.view
+            const from = view.state.doc.toString().indexOf("issue-123 is tracked")
+            view.dispatch({ changes: { from, to: from + "issue-123 is tracked".length, insert: "second needle match" } })
+        })
+        await heynotePage.waitForContentSaved()
+        const duplicates = page.locator(".result-container .match", { hasText: "second needle match" })
+        await expect(duplicates).toHaveCount(2)
+
+        await duplicates.nth(1).click()
+        await expect(duplicates.nth(1)).toHaveClass(/selected/)
+
+        await page.evaluate(() => {
+            const view = window._heynote_editor.view
+            const content = view.state.doc.toString()
+            const lineStart = content.indexOf("second needle match", content.indexOf("second needle match") + 1)
+            const at = lineStart + "second needle match".length
+            view.dispatch({ changes: { from: at, to: at, insert: " updated" } })
+        })
+        await heynotePage.waitForContentSaved()
+
+        const edited = page.locator(".result-container .match", { hasText: "second needle match updated" })
+        await expect(edited).toHaveCount(1)
+        await expect(edited).toHaveClass(/selected/)
+        await expect(page.locator(".result-container .match.selected")).toHaveCount(1)
+    })
+
+    test("keeps an unchanged selected match selected after lines are inserted above it", async ({ page }) => {
+        const input = page.locator(".search-container input.search-query")
+        await input.fill("needle")
+        await expect(page.locator(".result-summary")).toContainText("3 results in 2 buffers")
+
+        const match = page.locator(".result-container .match", { hasText: "second needle match" })
+        await match.click()
+        await expect(match).toHaveClass(/selected/)
+
+        await page.evaluate(() => {
+            const view = window._heynote_editor.view
+            const from = view.state.doc.toString().indexOf("second needle match")
+            view.dispatch({ changes: { from, to: from, insert: "inserted line\nanother inserted line\n" } })
+        })
+        await new HeynotePage(page).waitForContentSaved()
+
+        await expect(match).toHaveClass(/selected/)
+        await expect(page.locator(".result-container .match.selected")).toHaveCount(1)
+    })
+
+    test("drops result previews whose match was removed from a saved note", async ({ page }) => {
+        await page.locator(".search-container input.search-query").fill("needle")
+        await expect(page.locator(".result-summary")).toContainText("3 results in 2 buffers")
+
+        await page.evaluate(() => {
+            const view = window._heynote_editor.view
+            const content = view.state.doc.toString()
+            view.dispatch({ changes: [
+                { from: content.indexOf("first needle"), to: content.indexOf("first needle") + "first needle".length, insert: "first thread" },
+                { from: content.indexOf("second needle"), to: content.indexOf("second needle") + "second needle".length, insert: "second thread" },
+            ] })
+        })
+        await new HeynotePage(page).waitForContentSaved()
+
+        await expect(page.locator(".result-summary")).toContainText("1 results in 1 buffers")
+        await expect(page.locator(".result-container .buffer", { hasText: "Scratch" })).toHaveCount(0)
+        await expect(page.locator(".result-container .match", { hasText: "important" })).toHaveCount(1)
+    })
+
     test("hides result summary and rows when the query is cleared", async ({ page }) => {
         const input = page.locator(".search-container input.search-query")
         await input.fill("needle")

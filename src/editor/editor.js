@@ -31,6 +31,7 @@ import { NoteFormat } from "../common/note-format.js"
 import { AUTO_SAVE_INTERVAL } from "../common/constants.js"
 import { useHeynoteStore } from "../stores/heynote-store.js";
 import { useErrorStore } from "../stores/error-store.js";
+import { useSearchStore } from "../stores/search-store.js";
 import { foldGutterExtension } from "./fold-gutter.js"
 import { heynoteSearch } from "./search/search.js"
 import { spellcheckConfig } from "./spell-check.js"
@@ -182,6 +183,7 @@ export class HeynoteEditor {
         //console.log("saving:", this.path)
         this.diskContent = content
         await window.heynote.buffer.save(this.path, content)
+        useSearchStore().scheduleRefresh()
     }
 
     getContent() {

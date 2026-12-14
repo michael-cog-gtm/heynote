@@ -5,6 +5,7 @@ import { toSafeBrowserLocale } from "../util/locale.js"
 import { getInitialContent, getPlatformIdFromHeynotePlatform } from "../common/initial-content.js"
 import { useEditorCacheStore } from "./editor-cache"
 import { useSettingsStore } from "./settings-store"
+import { useSearchStore } from "./search-store"
 import { 
     SCRATCH_FILE_NAME, WINDOW_FULLSCREEN_STATE, WINDOW_FOCUS_STATE, 
     SAVE_TABS_STATE, LOAD_TABS_STATE, CONTEXT_MENU_CLOSED,
@@ -387,6 +388,7 @@ export const useHeynoteStore = defineStore("heynote", {
             )
 
             await window.heynote.buffer.save(SCRATCH_FILE_NAME, initialScratchContent)
+            useSearchStore().scheduleRefresh()
 
             if (scratchEditor) {
                 editorCacheStore.freeEditor(SCRATCH_FILE_NAME, false)
@@ -415,6 +417,7 @@ export const useHeynoteStore = defineStore("heynote", {
             note.metadata.name = name
             //console.log("saving", path, note.serialize())
             await window.heynote.buffer.create(path, note.serialize())
+            useSearchStore().scheduleRefresh()
             this.updateBuffers()
         },
 
@@ -464,6 +467,7 @@ export const useHeynoteStore = defineStore("heynote", {
             }
 
             await window.heynote.buffer.move(path, newPath)
+            useSearchStore().scheduleRefresh()
 
             if (wasCurrentBuffer) {
                 this.closeTab(path)
@@ -498,11 +502,13 @@ export const useHeynoteStore = defineStore("heynote", {
             }
 
             await window.heynote.buffer.delete(path)
+            useSearchStore().scheduleRefresh()
             await this.updateBuffers()
         },
 
         async deleteDirectory(path) {
             await window.heynote.buffer.deleteDirectory(path)
+            useSearchStore().scheduleRefresh()
             await this.updateBuffers()
         },
 
