@@ -222,28 +222,34 @@ export const useSearchStore = defineStore("search", {
             if (this.refreshSearchId !== this.searchId) {
                 return
             }
+            const selectedResultRow = this.findRefreshedSelection(this.selectedResultRow)
             this.results = this.stagedResults
             this.resultBufferIndex = this.stagedResultBufferIndex
             this.error = null
-            this.selectedResultRow = this.findRefreshedSelection(this.selectedResultRow)
+            this.selectedResultRow = selectedResultRow
             this.resetRefresh()
         },
 
-        // Keep the selected row selected across a refresh when it still exists,
-        // following a match whose line text changed or moved within its note.
+        // Keep the selected row selected across a refresh when it still exists.
+        // An unchanged line that moved is followed by its text only when that text
+        // is unique in the note, otherwise the row at the same line number is kept
+        // (it was edited in place), so a duplicate line elsewhere is never picked.
         findRefreshedSelection(row) {
             if (!row) {
                 return null
             }
-            const result = this.results[this.resultBufferIndex[row.buffer]]
+            const result = this.stagedResults[this.stagedResultBufferIndex[row.buffer]]
             if (!result) {
                 return null
             }
             if (row.type === "buffer") {
                 return row
             }
+            const previous = this.results[this.resultBufferIndex[row.buffer]]
+            const previousTextCount = previous ? previous.matches.filter((m) => m.line === row.line).length : 0
+            const sameText = result.matches.filter((m) => m.line === row.line)
             const match = result.matches.find((m) => m.lineNumber === row.lineNumber && m.line === row.line) ||
-                result.matches.find((m) => m.line === row.line) ||
+                (previousTextCount === 1 && sameText.length === 1 ? sameText[0] : null) ||
                 result.matches.find((m) => m.lineNumber === row.lineNumber)
             if (!match) {
                 return null
